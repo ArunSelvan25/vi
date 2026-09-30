@@ -2,7 +2,8 @@
 
 How rent invoices are raised, and every rule behind the amounts. The rules
 here were agreed before the feature was built; the worked examples are the
-same ones the tests check (`test/billing-test.mjs`, `test/rent-test.mjs`).
+same ones the tests check (`test/billing-test.mjs`, `test/rent-test.mjs`,
+`test/split-test.mjs`).
 
 ## In one paragraph
 
@@ -133,9 +134,70 @@ invoice.
   that invoice) or **Waive** — for a tenant with no new invoice to carry it.
 - Each overdue invoice is charged at most once. Deposits are never charged.
 
+## Split bills
+
+A lease can **split its bills between the tenants on it**: the primary tenant
+and each co-tenant pay their own share, each on **their own invoice**.
+Occupants never pay. Agreed with the owner on 28 Sep 2026.
+
+- **Switch it on in the lease form** (*Split bills between tenants*) and give
+  each person a share %, e.g. Anita 60 / Ravi 40. The shares must add up to
+  100. They start from the first rent period not billed yet (the date can be
+  changed); earlier periods stay with the primary tenant. Leases with the
+  switch off are billed exactly as before.
+- **One invoice per person.** Each rent period becomes one invoice per payer,
+  billed to them: their receipts, WhatsApp messages, statements, arrears and
+  late fees are their own. Paying one never touches the other: money paid over
+  what an invoice owes only settles *that person's* other invoices.
+- **What is shared.** Rent, electricity and any charge added to all are shared
+  by %. In step 2 any other charge can instead go to **one person only**, and
+  each person's rent can be **adjusted**, with a logged reason.
+- **Rounding.** Each line is shared to the paisa; any paisa left over goes to
+  the largest share (the primary tenant on a tie). ₹10,001 at 50/50 is
+  ₹5,000.50 each; ₹10,000 at 33.33 / 33.33 / 33.34 is ₹3,333 / ₹3,333 / ₹3,334.
+- **Late fees** are offered only to the person whose invoice is overdue, at
+  their share of the lease's late fee (₹200 fee, 40% share → ₹80).
+- **The deposit** stays one invoice, billed to the primary tenant. Settling it
+  at move-out clears any unpaid invoice on the lease, co-tenants' included.
+
+### Shares are dated, and never re-spread on their own
+
+Every change of shares is a new split **from a date** (*Update shares* on the
+lease page). A period is billed with the split in force on its **first day**,
+so a month already billed keeps the shares it was billed with — new shares
+cannot start on or before a month billed with shares.
+
+When a payer **moves out**, the app asks at once for the new shares — the rest
+are filled in with their old %, so the total shows what is missing — starting
+the day after the move-out. Nothing is decided for you: until the new shares
+are saved, **periods starting after the move-out are held**, and the lease
+says so on its page, on the dashboard and in Generate rent. A new co-tenant
+pays nothing until they are added to a split.
+
+Example — 60 / 20 / 20 from 1 Jan, Kiran moves out 30 Sep:
+
+| Period | Shares | Invoices |
+|---|---|---|
+| 11 Sep – 10 Oct | 60 / 20 / 20 (it starts before the move-out) | 3 |
+| 11 Oct – 10 Nov | held until new shares are saved; then e.g. 75 / 25 from 1 Oct | 2 |
+
+### Worked example
+
+Rent ₹12,000 split Anita 60 / Ravi 40; EB 120 units × ₹8; a ₹500 key
+replacement for Ravi only; Anita's earlier invoice is overdue and the lease's
+late fee is ₹200.
+
+| | Anita (60%) | Ravi (40%) |
+|---|---|---|
+| Rent (share of ₹12,000) | 7,200 | 4,800 |
+| EB (share of ₹960) | 576 | 384 |
+| Key replacement | — | 500 |
+| Late fee (60% of ₹200) | 120 | — |
+| **Total** | **7,896** | **5,684** |
+
 ## Who can
 
-Managers and administrators generate rent, adjust it, charge or waive late
+Managers and administrators generate rent, set and update shares, adjust it, charge or waive late
 fees and mark periods as billed outside the app. Viewers see the invoices only.
 
 ## Where it lives in the code
@@ -144,5 +206,8 @@ fees and mark periods as billed outside the app. Viewers see the invoices only.
 |---|---|
 | Periods and amounts (no database) | `supabase/functions/api/rent.js` |
 | Candidates, generation, late fees, drafts | `supabase/functions/api/backend.js` — *generate rent* section |
-| Database changes | `supabase/migrations/20260927000000_rent_generation.sql` |
+| Database changes | `supabase/migrations/20260927000000_rent_generation.sql`, `20260928000000_split_billing.sql` |
 | The screen | `assets/js/views/rentrun.js` |
+| Split bills: shares (no database) | `supabase/functions/api/rent.js` — *split bills* section |
+| Split bills: saving shares, holds | `supabase/functions/api/backend.js` — *split bills* section |
+| Split bills: form, Update shares, lease panel | `assets/js/components/split.js` |

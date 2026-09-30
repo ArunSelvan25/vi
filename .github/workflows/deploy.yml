@@ -43,6 +43,10 @@ jobs:
       - run: npm install --no-audit --no-fund
       - name: Billing logic tests
         run: npm run test:backend
+      - name: Generate rent tests
+        run: npm run test:rent
+      - name: Split bills tests
+        run: npm run test:split
       - name: Lease occupant tests
         run: npm run test:occupants
       - name: Server-side paging tests

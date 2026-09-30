@@ -49,17 +49,22 @@ export const TABLES = {
     id: req, property_id: text, unit_id: text, tenant_id: text, start_date: date, end_date: date,
     rent_amount: num0, deposit_amount: num0, deposit_status: oneOf('Pending'), frequency: oneOf('Monthly'),
     billing_day: int, late_fee: num0, grace_days: int0, escalation_pct: num0, status: oneOf('Active'),
-    notes: text, ...STAMPS, gst_rate: num0, renewed_from: text, rent_day: int } },
+    notes: text, ...STAMPS, gst_rate: num0, renewed_from: text, rent_day: int, split_bills: col('bool', false) } },
 
   LeaseTenants: { sql: 'lease_tenants', prefix: 'LTN', cols: {
     id: req, lease_id: text, tenant_id: text, role: oneOf('Co-tenant'), relationship: text,
     move_in_date: date, move_out_date: date, notes: text, ...STAMPS } },
 
+  LeaseSplits: { sql: 'lease_splits', prefix: 'LSP', cols: {
+    id: req, lease_id: text, effective_from: date, tenant_id: text, share: num, reason: text, created_by: text,
+    ...STAMPS } },
+
   Invoices: { sql: 'invoices', prefix: 'INV', cols: {
     id: req, lease_id: text, tenant_id: text, unit_id: text, property_id: text, type: req,
     period_start: date, period_end: date, issue_date: date, due_date: date, amount: num0, tax: num0,
     total: num0, amount_paid: num0, balance: num0, status: oneOf('Unpaid'), notes: text, ...STAMPS,
-    cgst: num, sgst: num, igst: num, place_of_supply: text, last_reminded: date, late_fee_waived: text } },
+    cgst: num, sgst: num, igst: num, place_of_supply: text, last_reminded: date, late_fee_waived: text,
+    split_share: num } },
 
   InvoiceItems: { sql: 'invoice_items', prefix: 'ITM', cols: {
     id: req, invoice_id: text, description: req, category: oneOf('Other'), quantity: col('num0'),

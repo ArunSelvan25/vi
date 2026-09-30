@@ -23,7 +23,8 @@ import {
   billingFigures, reportData, SEARCHED, searchAll
 } from './queries.js';
 import {
-  validRentDay, rentOn, rentPeriods, joinFirstStub, rentLineText, lateFeeFrom, CYCLES_PER_INVOICE
+  validRentDay, rentOn, rentPeriods, joinFirstStub, rentLineText, lateFeeFrom, CYCLES_PER_INVOICE,
+  groupSplits, splitFor, splitHold, splitAmount
 } from './rent.js';
 
 export { validRentDay, lateFeeFrom };
@@ -227,7 +228,10 @@ const READ_ONLY_ACTIONS = { ping: 1, login: 1, bootstrap: 1, list: 1, me: 1, sta
                             page: 1, detail: 1, history: 1, report: 1, search: 1, rentCandidates: 1 };
 
 /** Tables written only through their own actions, never the generic create/update/remove. */
-const OWN_ACTIONS_ONLY = { RentOffline: 'Mark as billed outside the app on Generate rent' };
+const OWN_ACTIONS_ONLY = {
+  RentOffline: 'Mark as billed outside the app on Generate rent',
+  LeaseSplits: 'Update shares on the lease'
+};
 export { READ_ONLY_ACTIONS };
 
 async function route(r, action, payload, token) {
@@ -272,6 +276,8 @@ async function route(r, action, payload, token) {
     case 'renewLease':       return ok(await withSnapshot(r, payload, user, await renewLease(r, payload, user)));
     case 'saveOccupants':    return ok(await withSnapshot(r, payload, user, await saveOccupants(r, payload, user)));
     case 'setPrimaryTenant': return ok(await withSnapshot(r, payload, user, await setPrimaryTenant(r, payload, user)));
+    case 'saveSplit':        return ok(await withSnapshot(r, payload, user, await saveSplitAction(r, payload, user)));
+    case 'removeSplit':      return ok(await withSnapshot(r, payload, user, await removeSplit(r, payload, user)));
     case 'refreshStatuses':  requireRole(user, 'manager'); return ok(await withSnapshot(r, payload, user, await refreshStatuses(r, user)));
     case 'createUser':       return ok({ row: await createUser(r, payload, user) });
     case 'resetPassword':    return ok(await resetPassword(r, payload, user));
@@ -504,6 +510,7 @@ const DEPENDENTS = {
                ['Maintenance', 'unit_id', 'maintenance ticket'], ['Expenses', 'unit_id', 'expense'],
                ['Documents', 'entity_id', 'document']],
   Tenants:    [['Leases', 'tenant_id', 'lease'], ['LeaseTenants', 'tenant_id', 'shared lease'],
+               ['LeaseSplits', 'tenant_id', 'rent split'],
                ['Invoices', 'tenant_id', 'invoice'],
                ['Payments', 'tenant_id', 'payment'], ['Maintenance', 'tenant_id', 'maintenance ticket'],
                ['Documents', 'entity_id', 'document']],
@@ -714,6 +721,13 @@ async function writeRowLocked(r, op, table, payload, user) {
         await removeRow(r, 'LeaseTenants', o.id);
         await log(r, user, 'occupant-removed', 'Leases', row.id, o.tenant_id + ' · now the primary tenant');
       }
+    }
+    // Turning split bills on needs the shares in the same save; a form that
+    // sends shares saves them after the household, so a new co-tenant can pay.
+    if (payload.split) {
+      await saveSplitLocked(r, row, payload.split, user);
+    } else if (row.split_bills === true && !(before && before.split_bills === true)) {
+      throw new Error('Set each person\'s share to split the bills.');
     }
   }
 
@@ -1157,6 +1171,19 @@ async function renewLease(r, payload, user) {
     if (carried) await refreshStatuses(r, user, true);
   }
 
+  // Split bills carry on with the latest shares, from the renewal's first day.
+  // Anyone in them who did not move across holds the rent until shares are updated.
+  if (old.split_bills === true) {
+    const latest = (await splitsOf(r, old.id)).pop();
+    if (latest) {
+      await appendRows(r, 'LeaseSplits', latest.shares.map(s => ({
+        lease_id: renewed.id, effective_from: start, tenant_id: s.tenant_id, share: s.share,
+        reason: 'Carried over from ' + old.id, created_by: user.name || user.phone || ''
+      })), user);
+    }
+    await updateRow(r, 'Leases', renewed.id, { split_bills: true }, user, true);
+  }
+
   await log(r, user, 'lease-renewed', 'Leases', renewed.id, 'from ' + old.id + ' · rent ' + rent +
             (carried ? ' · ' + carried + ' occupant' + (carried === 1 ? '' : 's') + ' carried over' : ''));
   return { lease: await findRow(r, 'Leases', renewed.id), previous: await findRow(r, 'Leases', old.id) };
@@ -1166,7 +1193,8 @@ async function renewLease(r, payload, user) {
 //
 // A lease has one primary tenant (leases.tenant_id) — the person billed — and
 // any number of others living there, each a LeaseTenants row pointing at their
-// own tenant record. Nothing about billing reads these rows.
+// own tenant record. Billing reads them only on a lease with split bills, to
+// check the co-tenants paying a share still live there (see "split bills").
 
 const OCCUPANT_ROLES = ['Co-tenant', 'Occupant'];
 const OCCUPANT_FIELDS = ['tenant_id', 'role', 'relationship', 'move_in_date', 'move_out_date', 'notes'];
@@ -1328,6 +1356,163 @@ async function setPrimaryTenant(r, payload, user) {
   await refreshStatuses(r, user, true);
   await log(r, user, 'primary-tenant-changed', 'Leases', lease.id, previous + ' → ' + occupant.tenant_id);
   return { lease: await findRow(r, 'Leases', lease.id), occupants: await occupantsOf(r, lease.id) };
+}
+
+// ── split bills ─────────────────────────────────────────────────────────────
+//
+// With split bills on, each rent period is billed as one invoice per payer —
+// the primary tenant and the co-tenants in the split in force on the period's
+// first day — each for their share (rent.js). A split is only ever set by a
+// person: nothing here re-spreads a share when someone moves out.
+
+/** A lease's dated splits, earliest first. */
+async function splitsOf(r, leaseId) {
+  return groupSplits((await readTable(r, 'LeaseSplits')).filter(s => String(s.lease_id) === String(leaseId)));
+}
+
+const dayAfter = (d) => fmtDate(addDays(parseDate(d), 1));
+
+/**
+ * What the lease page and the move-out prompt need to know about a split
+ * lease, or null when nothing needs doing:
+ *   no_split       split bills is on but no shares are set
+ *   moved_out      a payer in the latest split has a move-out date
+ *   not_on_lease   a payer in the latest split is no longer a co-tenant here
+ *   new_cotenant   a co-tenant living there is in no split yet (pays nothing)
+ * `from` is the date new shares would start on.
+ */
+function splitAttention(lease, splits, occupants) {
+  if (lease.split_bills !== true) return null;
+  const latest = splits[splits.length - 1];
+  if (!latest) return { reason: 'no_split', tenant_id: '', from: '' };
+  for (const s of latest.shares) {
+    if (String(s.tenant_id) === String(lease.tenant_id)) continue;
+    const o = occupants.find(x => String(x.tenant_id) === String(s.tenant_id));
+    if (!o || String(o.role) !== 'Co-tenant') return { reason: 'not_on_lease', tenant_id: s.tenant_id, from: '' };
+    if (o.move_out_date) {
+      return { reason: 'moved_out', tenant_id: s.tenant_id, move_out_date: o.move_out_date, from: dayAfter(o.move_out_date) };
+    }
+  }
+  const paying = new Set(latest.shares.map(s => String(s.tenant_id)));
+  const unpaid = occupants.find(o => String(o.role) === 'Co-tenant' && !o.move_out_date && !paying.has(String(o.tenant_id)));
+  if (unpaid) return { reason: 'new_cotenant', tenant_id: unpaid.tenant_id, from: unpaid.move_in_date || '' };
+  return null;
+}
+
+/**
+ * The earliest rent period on a lease billed with shares and starting on or
+ * after `from`, or null. Shares starting on or before it would rewrite what
+ * that month was billed with; a month billed to the primary tenant alone,
+ * before the split, does not count.
+ */
+function splitBilledFrom(book, leaseId, from) {
+  return (book.billed[leaseId] || [])
+    .filter(b => b.invoice_id && b.start >= from && book.byId[b.invoice_id] && book.byId[b.invoice_id].split_share !== '')
+    .sort((a, b) => a.start.localeCompare(b.start))[0] || null;
+}
+
+/**
+ * Save one dated split on a lease, checked: every payer is the primary tenant
+ * or a co-tenant living there on the day it starts, the shares add up to 100,
+ * and no rent period starting on or after that day was billed with shares yet
+ * (a month billed keeps the shares it was billed with). A split with the same
+ * start date is replaced.
+ *
+ * @param input { effective_from, shares: [{ tenant_id, share }], reason }
+ */
+async function saveSplitLocked(r, lease, input, user) {
+  if (lease.split_bills !== true) throw new Error('Turn on "Split bills between tenants" on ' + lease.id + ' first.');
+  const from = String((input && input.effective_from) || '').slice(0, 10);
+  if (!parseDate(from)) throw new Error('Choose the date the new shares start from.');
+  if (lease.start_date && from < String(lease.start_date)) {
+    throw new Error('The shares cannot start before ' + lease.id + ' starts on ' + lease.start_date + '.');
+  }
+  if (lease.end_date && from > String(lease.end_date)) {
+    throw new Error('The shares cannot start after ' + lease.id + ' ends on ' + lease.end_date + '.');
+  }
+
+  const tenants = {};
+  (await readTable(r, 'Tenants')).forEach(t => { tenants[t.id] = t; });
+  const name = (id) => (tenants[id] ? tenants[id].full_name : id);
+  const occupants = await occupantsOf(r, lease.id);
+  const seen = new Set();
+  const shares = [];
+  for (const s of [].concat((input && input.shares) || [])) {
+    const id = String((s && s.tenant_id) || '');
+    const share = round2(num(String(s && s.share !== undefined ? s.share : '').replace(/,/g, '')));
+    if (!id) throw new Error('Choose the person for every share.');
+    if (seen.has(id)) throw new Error(name(id) + ' is listed twice.');
+    seen.add(id);
+    if (!(share > 0)) continue;           // 0% or blank: this person does not pay
+    if (share > 100) throw new Error(name(id) + '\'s share cannot be more than 100%.');
+    if (String(id) !== String(lease.tenant_id)) {
+      const o = occupants.find(x => String(x.tenant_id) === id);
+      if (!o) throw new Error(name(id) + ' is not on ' + lease.id + '.');
+      if (String(o.role) !== 'Co-tenant') throw new Error(name(id) + ' is an Occupant, and occupants do not pay a share. Make them a Co-tenant first.');
+      if (o.move_in_date && String(o.move_in_date) > from) {
+        throw new Error(name(id) + ' moves in on ' + o.move_in_date + ', after the shares start on ' + from + '.');
+      }
+      if (o.move_out_date && String(o.move_out_date) < from) {
+        throw new Error(name(id) + ' moved out on ' + o.move_out_date + ', before the shares start on ' + from + '.');
+      }
+    }
+    shares.push({ tenant_id: id, share });
+  }
+  if (shares.length < 2) throw new Error('A split needs at least two people paying a share.');
+  const total = round2(shares.reduce((sum, s) => sum + s.share, 0));
+  if (total !== 100) throw new Error('The shares add up to ' + total + '%. They must add up to exactly 100%.');
+  // the primary tenant first, then as typed
+  shares.sort((a, b) => (b.tenant_id === String(lease.tenant_id)) - (a.tenant_id === String(lease.tenant_id)));
+
+  const splits = await splitsOf(r, lease.id);
+  const later = splits.find(s => s.effective_from > from);
+  if (later) throw new Error('There are already shares from ' + later.effective_from + '. Change those instead, or choose a later date.');
+  const billed = splitBilledFrom(await rentBook(r), lease.id, from);
+  if (billed) {
+    throw new Error('Rent from ' + billed.start + ' is already billed with shares on ' + billed.invoice_id +
+                    ', so the new shares can start on ' + dayAfter(billed.start) + ' at the earliest.');
+  }
+
+  const reason = String((input && input.reason) || '').trim().slice(0, 300);
+  const replaced = (await readTable(r, 'LeaseSplits'))
+    .filter(s => String(s.lease_id) === String(lease.id) && String(s.effective_from) === from);
+  for (const s of replaced) await removeRow(r, 'LeaseSplits', s.id);
+  await appendRows(r, 'LeaseSplits', shares.map(s => ({
+    lease_id: lease.id, effective_from: from, tenant_id: s.tenant_id, share: s.share, reason,
+    created_by: user.name || user.phone || ''
+  })), user);
+  await log(r, user, 'split-saved', 'Leases', lease.id, 'from ' + from + ' · ' +
+            shares.map(s => name(s.tenant_id) + ' ' + s.share + '%').join(' · ') + (reason ? ' · ' + reason : ''));
+  return splitsOf(r, lease.id);
+}
+
+/** The lease page's "Update shares". */
+async function saveSplitAction(r, payload, user) {
+  requireRole(user, 'manager');
+  const lease = await findRow(r, 'Leases', payload.lease_id);
+  if (!lease) throw new Error('Lease ' + payload.lease_id + ' not found');
+  const splits = await saveSplitLocked(r, lease, payload, user);
+  return { lease: await findRow(r, 'Leases', lease.id), splits };
+}
+
+/** Take back a split nothing has been billed with yet. */
+async function removeSplit(r, payload, user) {
+  requireRole(user, 'manager');
+  const lease = await findRow(r, 'Leases', payload.lease_id);
+  if (!lease) throw new Error('Lease ' + payload.lease_id + ' not found');
+  const from = String(payload.effective_from || '');
+  const splits = await splitsOf(r, lease.id);
+  if (!splits.some(s => s.effective_from === from)) throw new Error('There are no shares from ' + from + ' on ' + lease.id + '.');
+  if (splits.length === 1 && lease.split_bills === true) {
+    throw new Error('These are the only shares on ' + lease.id + '. Turn off "Split bills between tenants" instead.');
+  }
+  const billed = splitBilledFrom(await rentBook(r), lease.id, from);
+  if (billed) throw new Error('Rent from ' + billed.start + ' was billed with these shares (' + billed.invoice_id + '), so they are kept.');
+  for (const s of (await readTable(r, 'LeaseSplits'))) {
+    if (String(s.lease_id) === String(lease.id) && String(s.effective_from) === from) await removeRow(r, 'LeaseSplits', s.id);
+  }
+  await log(r, user, 'split-removed', 'Leases', lease.id, 'shares from ' + from);
+  return { lease: await findRow(r, 'Leases', lease.id), splits: await splitsOf(r, lease.id) };
 }
 
 /** The monthly rent in force on a date, with annual escalation compounded from the lease start. */
@@ -1969,7 +2154,7 @@ const DERIVED_FROM = {
   properties: ['properties', 'invoices'],
   units:      ['units', 'invoices'],
   tenants:    ['tenants', 'invoices'],
-  leases:     ['leases', 'lease_tenants', 'invoices', 'invoice_items', 'payments', 'expenses']
+  leases:     ['leases', 'lease_tenants', 'lease_splits', 'invoices', 'invoice_items', 'payments', 'expenses']
 };
 
 /**
@@ -1995,7 +2180,12 @@ async function derivedFigures(r) {
       move_in_date: o.move_in_date, move_out_date: o.move_out_date, notes: o.notes, _v: o._v
     });
   }
-  return { owed, ledgers, occupants };
+  // each lease's dated rent splits, and whether the latest needs new shares
+  const splitRows = {};
+  for (const s of await readTable(r, 'LeaseSplits')) (splitRows[s.lease_id] = splitRows[s.lease_id] || []).push(s);
+  const splits = {};
+  Object.keys(splitRows).forEach(id => { splits[id] = groupSplits(splitRows[id]); });
+  return { owed, ledgers, occupants, splits };
 }
 
 const DERIVED = {
@@ -2003,7 +2193,8 @@ const DERIVED = {
   units:      (row, f) => ({ ...row, _owed: f.owed.unit_id[row.id] || 0 }),
   tenants:    (row, f) => ({ ...row, _owed: f.owed.tenant_id[row.id] || 0 }),
   leases:     (row, f) => ({ ...row, _deposit: f.ledgers[row.id] || { received: 0, applied: 0, refunded: 0, held: 0 },
-                             _occupants: f.occupants[row.id] || [] })
+                             _occupants: f.occupants[row.id] || [], _splits: f.splits[row.id] || [],
+                             _split_attention: splitAttention(row, f.splits[row.id] || [], f.occupants[row.id] || []) })
 };
 
 /**
@@ -2443,6 +2634,9 @@ async function gstSplit(r, invoice, gst) {
 /** Invoice types never charged a late fee: money held for the tenant, not owed. */
 const NO_LATE_FEE = ['Deposit', 'Deposit Deduction'];
 
+/** A split line's note naming the whole it is a share of: "Split 40% of 120 × 8 = 960". */
+const SPLIT_OF = /^Split [\d.]+% of ([\d.]+) × ([\d.]+) = /;
+
 /** Charges typed in on Generate rent may be anything but these, which have their own paths. */
 const NOT_AN_EXTRA = ['Rent', 'Late Fee', 'Deposit'];
 
@@ -2465,12 +2659,15 @@ async function rentBook(r) {
     if (it.late_fee_for) feeFor[it.late_fee_for] = it.invoice_id;
     // a late fee added the old way, by the daily job, on the overdue invoice itself
     else if (cat === 'Late Fee') feeOnItself[it.invoice_id] = true;
-    // a meter bill typed as units × rate gives the rate to suggest next time
-    if (cat === 'Electricity' && num(it.quantity) !== 1 && num(it.unit_amount) > 0) {
+    // a meter bill typed as units × rate gives the rate to suggest next time —
+    // on a split invoice, the whole bill it is a share of says the rate
+    const split = cat === 'Electricity' ? String(it.notes || '').match(SPLIT_OF) : null;
+    const rate = split ? num(split[2]) : num(it.quantity) !== 1 ? num(it.unit_amount) : 0;
+    if (cat === 'Electricity' && rate > 0) {
       const inv = byId[it.invoice_id];
       if (inv && inv.lease_id && String(inv.status) !== 'Void') {
         const when = String(inv.issue_date || inv.due_date || '') + '|' + inv.id;
-        if (!eb[inv.lease_id] || when > eb[inv.lease_id].when) eb[inv.lease_id] = { when, rate: num(it.unit_amount) };
+        if (!eb[inv.lease_id] || when > eb[inv.lease_id].when) eb[inv.lease_id] = { when, rate };
       }
     }
   }
@@ -2494,7 +2691,13 @@ async function rentBook(r) {
   for (const o of offline) {
     push(billed, o.lease_id, { start: o.period_start, end: o.period_end, offline_id: o.id });
   }
-  return { invoices, byId, billed, unperioded, lastBilled, offline, feeFor, feeOnItself, eb };
+  // who pays what on a split lease, and who lives there to check it against
+  const splitRows = {}, occupants = {};
+  for (const x of await readTable(r, 'LeaseSplits')) push(splitRows, x.lease_id, x);
+  for (const o of await readTable(r, 'LeaseTenants')) push(occupants, o.lease_id, o);
+  const splits = {};
+  Object.keys(splitRows).forEach(id => { splits[id] = groupSplits(splitRows[id]); });
+  return { invoices, byId, billed, unperioded, lastBilled, offline, feeFor, feeOnItself, eb, splits, occupants };
 }
 
 /**
@@ -2503,21 +2706,25 @@ async function rentBook(r) {
  * not a deposit, and neither charged nor waived already.
  */
 function lateFeeCandidates(lease, book, t) {
-  const fee = round2(num(lease.late_fee));
-  if (!(fee > 0)) return [];
+  if (!(round2(num(lease.late_fee)) > 0)) return [];
   return book.invoices
     .filter(inv => inv.lease_id === lease.id && lateFeeState(lease, inv, book, t).eligible)
     .sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)))
     .map(inv => ({
       invoice_id: inv.id, type: inv.type, due_date: inv.due_date, issue_date: inv.issue_date,
       period_start: inv.period_start, period_end: inv.period_end, balance: num(inv.balance),
-      fee, from: lateFeeFrom(lease, inv)
+      tenant_id: inv.tenant_id, split_share: inv.split_share === '' ? null : num(inv.split_share),
+      fee: lateFeeState(lease, inv, book, t).fee, from: lateFeeFrom(lease, inv)
     }));
 }
 
-/** Where one invoice stands for a late fee. */
+/**
+ * Where one invoice stands for a late fee. A person's invoice from a split is
+ * charged their share of the lease's late fee.
+ */
 function lateFeeState(lease, inv, book, t) {
-  const fee = lease ? round2(num(lease.late_fee)) : 0;
+  const share = inv.split_share === '' || inv.split_share === null || inv.split_share === undefined ? 100 : num(inv.split_share);
+  const fee = lease ? round2(num(lease.late_fee) * share / 100) : 0;
   const chargedOn = book.feeFor[inv.id] || (book.feeOnItself[inv.id] ? inv.id : '');
   const from = lease && inv.due_date ? lateFeeFrom(lease, inv) : '';
   const eligible = !!lease && fee > 0 && !chargedOn && !inv.late_fee_waived &&
@@ -2564,7 +2771,8 @@ function rentCandidate(lease, book, t) {
       .map(o => ({ id: o.id, start: o.period_start, end: o.period_end, reason: o.reason, by: o.created_by,
                    at: o.created_at })),
     late_fees: lateFeeCandidates(lease, book, t),
-    last_eb_rate: book.eb[lease.id] ? book.eb[lease.id].rate : null
+    last_eb_rate: book.eb[lease.id] ? book.eb[lease.id].rate : null,
+    split_bills: lease.split_bills === true
   };
   if (validRentDay(lease.rent_day) === null) return { ...base, state: 'missing_rent_day' };
   // An early termination is marked by the status alone; billing to the old end
@@ -2577,16 +2785,33 @@ function rentCandidate(lease, book, t) {
   const raisable = all.filter(p => p.kind !== 'future');
   const future = all.find(p => p.kind === 'future') || null;
   const joined = joinFirstStub(all);
-  const state = raisable.some(p => p.kind === 'current') ? 'ready'
+  const shaped = (p) => withPayers(offered(p), lease, book);
+  const periods = raisable.map(shaped);
+  // every period waiting only on new shares: the lease cannot be billed until they are set
+  const state = periods.length && periods.every(p => p.held) ? 'split_update_needed'
+    : raisable.some(p => p.kind === 'current') ? 'ready'
     : raisable.length ? 'backlog'
     : future ? (base.last_billed ? 'billed' : 'not_due')
     : 'done';
   return {
-    ...base, state,
-    periods: raisable.map(offered),
-    joined: joined ? offered(joined) : null,
-    next: future ? offered(future) : null
+    ...base, state, periods,
+    joined: joined ? shaped(joined) : null,
+    next: future ? shaped(future) : null
   };
+}
+
+/**
+ * A period with who pays it on a split lease: `payers` from the split in force
+ * on its first day, and `held` when a payer in it has left.
+ */
+function withPayers(p, lease, book) {
+  if (lease.split_bills !== true) return p;
+  const split = splitFor(book.splits[lease.id] || [], p.start);
+  if (!split) return p;
+  const held = splitHold(split, lease, book.occupants[lease.id] || [], p.start);
+  return { ...p, split_from: split.effective_from,
+           payers: split.shares.map(s => ({ tenant_id: s.tenant_id, share: s.share })),
+           ...(held ? { held } : {}) };
 }
 
 /** Leases in the order they are listed and numbered: property, then unit. */
@@ -2611,6 +2836,23 @@ async function rentCandidates(r, payload, user) {
   return { as_of: t, leases: list };
 }
 
+/** Payers as the screen sent them, in the shape rentCandidate gives them; null for none. */
+function payersOf(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.map(p => ({ tenant_id: String((p && p.tenant_id) || ''), share: round2(num(p && p.share)) }));
+}
+
+/** A figure as a line description shows it: 12,000 or 5,000.5. */
+const figure = (n) => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+/** Why a period is held, in words. */
+async function holdText(r, held) {
+  const t = await findRow(r, 'Tenants', held.tenant_id);
+  const name = t ? t.full_name : held.tenant_id;
+  return held.reason === 'moved_out' ? name + ' moved out on ' + held.move_out_date + '.'
+    : name + ' is no longer a co-tenant on this lease.';
+}
+
 /** Which invoice or record already covers `start` on a lease, for a skip message. */
 function coveredBy(book, leaseId, start) {
   const hit = (book.billed[leaseId] || []).find(b => b.start <= start && b.end >= start);
@@ -2629,6 +2871,11 @@ function coveredBy(book, leaseId, start) {
  * @param payload.invoices  [{ lease_id, period_start, period_end, rent, join_first,
  *                            extras: [{description, category, quantity, unit_amount, tax_rate}],
  *                            adjust: { amount, reason }, late_fees: [invoice_id], notes }]
+ *
+ * On a split lease an entry also sends `payers` as it was shown (checked), extras
+ * may name `for_tenant` (that person pays it in full), and `adjusts:
+ * [{ tenant_id, amount, reason }]` changes one person's rent share instead of
+ * `adjust`. One invoice is raised per payer.
  */
 async function generateRent(r, payload, user) {
   requireRole(user, 'manager');
@@ -2679,6 +2926,18 @@ async function generateRent(r, payload, user) {
     if (period.first_stub && entry.join_first !== false) {
       throw new Error(who(lease) + ': choose whether to bill the first part month on its own or with the next invoice.');
     }
+    // a split lease: the screen and the server must agree on who pays what,
+    // and a period whose payer has left waits for new shares
+    const payers = period.payers || null;
+    if (period.held) {
+      skipped.push({ lease_id: lease.id, period_start: start, reason: await holdText(r, period.held) + ' Update the shares first.' });
+      continue;
+    }
+    if (JSON.stringify(payers) !== JSON.stringify(payersOf(entry.payers))) {
+      skipped.push({ lease_id: lease.id, period_start: start,
+                     reason: 'The shares on the lease changed after you opened Generate rent. Open it again to review.' });
+      continue;
+    }
     const mine = claimed[lease.id] || (claimed[lease.id] = []);
     if (mine.some(x => !(period.end < x.start || period.start > x.end))) {
       skipped.push({ lease_id: lease.id, period_start: start, reason: 'These days are already in another invoice on this screen.' });
@@ -2686,13 +2945,17 @@ async function generateRent(r, payload, user) {
     }
     mine.push({ start: period.start, end: period.end });
 
+    // Every line is built for the whole lease first. On a split lease a line
+    // with `_for` belongs to that one person; the rest are shared out below.
     const rate = num(lease.gst_rate);
+    const paying = new Set((payers || []).map(p => p.tenant_id));
     const lines = period.lines.map(l => ({
       description: l.text, category: 'Rent', quantity: 1, unit_amount: l.amount, tax_rate: rate
     }));
 
     // a changed rent is its own line, so the calculated rent stays on record
     if (entry.adjust && entry.adjust.amount !== undefined && entry.adjust.amount !== '') {
+      if (payers) throw new Error(who(lease) + ': the rent is split, so adjust each person\'s share instead.');
       const to = round2(num(String(entry.adjust.amount).replace(/,/g, '')));
       const reason = String(entry.adjust.reason || '').trim();
       if (!(to >= 0)) throw new Error(who(lease) + ': the adjusted rent cannot be negative.');
@@ -2708,9 +2971,15 @@ async function generateRent(r, payload, user) {
     for (const id of [].concat(entry.late_fees || [])) {
       const fee = c.late_fees.find(f => f.invoice_id === id);
       if (!fee || feesClaimed[id]) { feesDropped.push({ lease_id: lease.id, invoice_id: id }); continue; }
+      // on a split lease the fee goes to whoever the overdue invoice was billed to
+      const owner = payers ? String(fee.tenant_id) : '';
+      if (payers && !paying.has(owner)) {
+        feesDropped.push({ lease_id: lease.id, invoice_id: id, reason: 'not_billed' });
+        continue;
+      }
       feesClaimed[id] = true;
       lines.push({ description: 'Late fee · ' + id + ' overdue since ' + fee.due_date, category: 'Late Fee',
-                   quantity: 1, unit_amount: fee.fee, tax_rate: rate, late_fee_for: id });
+                   quantity: 1, unit_amount: fee.fee, tax_rate: rate, late_fee_for: id, _for: owner });
     }
 
     for (const x of [].concat(entry.extras || [])) {
@@ -2718,26 +2987,74 @@ async function generateRent(r, payload, user) {
       if (NOT_AN_EXTRA.indexOf(category) >= 0) {
         throw new Error(who(lease) + ': a ' + category + ' charge cannot be added as an extra line.');
       }
+      const only = payers && x.for_tenant ? String(x.for_tenant) : '';
+      if (only && !paying.has(only)) {
+        throw new Error(who(lease) + ': "' + (x.description || category) + '" is for someone who is not paying a share of this invoice.');
+      }
       lines.push({ description: x.description, category, quantity: x.quantity, unit_amount: x.unit_amount,
-                   tax_rate: x.tax_rate });
+                   tax_rate: x.tax_rate, _for: only });
     }
 
-    let priced;
-    try { priced = priceLines(lines); }
+    let whole;
+    try { whole = priceLines(lines); }
     catch (err) { throw new Error(who(lease) + ': ' + err.message); }
-    if (priced.subtotal < 0) throw new Error(who(lease) + ': the invoice cannot come to less than zero.');
-    priced.priced.forEach((p, i) => { p.late_fee_for = lines[i].late_fee_for || ''; p._adjust = lines[i]._adjust; });
-    plan.push({ lease, period, priced, notes: String(entry.notes || '').trim() });
+    whole.priced.forEach((p, i) => { p.late_fee_for = lines[i].late_fee_for || ''; p._adjust = lines[i]._adjust; p._for = lines[i]._for || ''; });
+    const notes = String(entry.notes || '').trim();
+
+    if (!payers) {
+      if (whole.subtotal < 0) throw new Error(who(lease) + ': the invoice cannot come to less than zero.');
+      plan.push({ lease, period, priced: whole, notes, tenant_id: lease.tenant_id, split_share: '' });
+      continue;
+    }
+
+    // one invoice per payer: shared lines by share, their own lines in full
+    const per = {};
+    payers.forEach(p => { per[p.tenant_id] = []; });
+    for (const l of whole.priced) {
+      if (l._for) { per[l._for].push(l); continue; }
+      for (const part of splitAmount(l.amount, payers, lease.tenant_id)) {
+        per[part.tenant_id].push({
+          description: l.description + ' · ' + part.share + '% of ' + figure(l.amount), category: l.category,
+          quantity: 1, unit_amount: part.amount, tax_rate: l.tax_rate, late_fee_for: l.late_fee_for,
+          notes: ['Split ' + part.share + '% of ' + l.quantity + ' × ' + l.unit_amount + ' = ' + l.amount, l.notes]
+            .filter(Boolean).join(' · ')
+        });
+      }
+    }
+    // a person's rent share changed: its own line, logged like any adjustment
+    for (const a of [].concat(entry.adjusts || [])) {
+      const t = String((a && a.tenant_id) || '');
+      if (!per[t]) throw new Error(who(lease) + ': a rent adjustment is for someone who is not paying a share of this invoice.');
+      if (a.amount === undefined || a.amount === '') continue;
+      const share = round2(per[t].filter(l => l.category === 'Rent').reduce((sum, l) => sum + num(l.unit_amount), 0));
+      const to = round2(num(String(a.amount).replace(/,/g, '')));
+      const reason = String(a.reason || '').trim();
+      if (!(to >= 0)) throw new Error(who(lease) + ': an adjusted rent share cannot be negative.');
+      if (!reason) throw new Error(who(lease) + ': give a reason for changing a rent share.');
+      const diff = round2(to - share);
+      if (diff !== 0) {
+        per[t].push({ description: 'Rent adjustment', category: 'Rent', quantity: 1, unit_amount: diff, tax_rate: rate,
+                      notes: 'Rent share adjusted from ' + share + ' to ' + to + ': ' + reason.slice(0, 300),
+                      _adjust: { from: share, to, reason } });
+      }
+    }
+    for (const p of payers) {
+      const own = per[p.tenant_id];
+      const priced = priceLines(own);
+      priced.priced.forEach((x, i) => { x.late_fee_for = own[i].late_fee_for || ''; x._adjust = own[i]._adjust; });
+      if (priced.subtotal < 0) throw new Error(who(lease) + ': an invoice cannot come to less than zero.');
+      plan.push({ lease, period, priced, notes, tenant_id: p.tenant_id, split_share: p.share });
+    }
   }
 
   const order = await leaseOrder(r);
   plan.sort((a, b) => order(a.lease, b.lease) || a.period.start.localeCompare(b.period.start));
 
-  const headers = plan.map(({ lease, period, priced, notes }) => {
+  const headers = plan.map(({ lease, period, priced, notes, tenant_id, split_share }) => {
     const tax = priced.hasRates ? priced.lineTax : 0;
     const total = round2(priced.subtotal + tax);
     return {
-      lease_id: lease.id, tenant_id: lease.tenant_id, unit_id: lease.unit_id, property_id: lease.property_id,
+      lease_id: lease.id, tenant_id, split_share, unit_id: lease.unit_id, property_id: lease.property_id,
       type: 'Rent', period_start: period.start, period_end: period.end,
       issue_date: mode === 'issue' ? t : '', due_date: period.due,
       amount: priced.subtotal, tax, total, amount_paid: 0, balance: total,

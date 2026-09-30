@@ -12,6 +12,7 @@ mean and the rules that keep them consistent.
 | `tenants` | People and businesses renting |
 | `leases` | Who rents which unit, from when, at what rent |
 | `lease_tenants` | Everyone else living on a lease besides its primary tenant |
+| `lease_splits` | Who pays what share of a lease with split bills, and from when |
 | `invoices` | What is owed. Amounts, paid and balance are derived from the lines and payments |
 | `invoice_items` | The lines of an invoice: rent, electricity (EB), water, late fee … |
 | `rent_offline` | Rent periods marked as billed outside the app, with the reason |
@@ -44,6 +45,9 @@ and "today" is measured in the `APP_TIMEZONE` of the API.
   later) before a late fee can be charged.
 - `gst_rate` — GST % added to rent invoices and late fees on this lease.
 - `renewed_from` — the lease this one renews.
+- `split_bills` — on: each rent period is billed as one invoice per payer, for
+  their share (`lease_splits`). Off (the default): the primary tenant is billed
+  for everything.
 - `deposit_status` — Pending · Held · Partially Refunded · Refunded · Forfeited ·
   Transferred. The last four are written by *Settle deposit* and *Renew*, which
   book the money that goes with them.
@@ -60,7 +64,18 @@ invoices, statements and deposit. Everyone else living in the unit is a row in
 - `move_in_date` / `move_out_date` — when they joined or left, if different
   from the lease; a blank move-out means still living there.
 - A person is on a lease at most once, and never as both its primary tenant
-  and an occupant. Nothing here is billed.
+  and an occupant. Nothing here is billed; on a lease with split bills, a
+  co-tenant pays the share given in `lease_splits`.
+
+## Lease splits
+
+One row per person paying a share: `lease_id`, `effective_from`, `tenant_id`,
+`share` (%), `reason`, `created_by`. The rows of a lease with the same
+`effective_from` are one split, adding up to 100. A rent period is billed with
+the split in force on its first day. A change is a new split from a later
+date, so months already billed keep their shares; a payer who has moved out
+holds later periods until new shares are saved. Written only through the lease
+form and *Update shares*. See [RENT_GENERATION.md](RENT_GENERATION.md#split-bills).
 
 ## Rent billing records
 
@@ -75,6 +90,8 @@ invoices, statements and deposit. Everyone else living in the unit is a row in
   charged for. An overdue invoice is charged once at most.
 - `invoices.late_fee_waived` — the reason its late fee was waived for good;
   blank when not waived.
+- `invoices.split_share` — on an invoice raised from a split, the payer's %.
+  Its late fee is that share of the lease's. Blank on every other invoice.
 - Deleting a lease removes its occupant rows; a tenant still listed on a lease
   cannot be deleted.
 
@@ -140,6 +157,7 @@ property, known values only for statuses, nothing referenced can be deleted).
 | Generating rent | Periods already covered by a rent invoice (even void) or marked billed outside the app are never offered again. Rent is recomputed on the server; an invoice whose lease changed since the screen opened is skipped |
 | Sold / Inactive properties | Excluded from the dashboard headline figures. Their history stays in the reports |
 | Tenant status | Active while they hold a live lease or live on one as an occupant (until their move-out date), Past once every lease has ended |
+| Split bills | Shares add up to 100, only the primary tenant and co-tenants living there pay, and a split cannot start on or before a month billed with shares. One invoice per payer; a period whose payer moved out waits for new shares. Nothing re-spreads a share on its own |
 | Occupants | Saved with the lease in one transaction. A form only removes occupants it was opened with, so someone added meanwhile is kept, and a stale edit of one is refused. Making an occupant primary moves the previous primary into their place as a co-tenant. Renewing carries over everyone still living there |
 | Maintenance | Marking a ticket Resolved or Closed stamps today's completion date if left blank. A cost writes one Expense, referenced back to the ticket, so a repair is never counted twice |
 | Property attribution | An invoice and its payments inherit the property from the unit or lease when the form leaves it blank |

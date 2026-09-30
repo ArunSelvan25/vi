@@ -410,6 +410,36 @@ export const store = {
     return this.act('setPrimaryTenant', { lease_id: lease.id, tenant_id: tenantId, expected_version: lease._v });
   },
 
+  // ── split bills ─────────────────────────────────────────────────────────
+  //
+  // With split bills on, each rent period is one invoice per payer, for their
+  // share. Shares are dated (_splits, earliest first); the server says when
+  // the latest needs changing (_split_attention).
+
+  /** A lease's dated splits: [{ effective_from, reason, created_by, shares: [{ tenant_id, share }] }]. */
+  splitsOf(lease) { return (lease && lease._splits) || []; },
+
+  /** The shares in force now (or on `on`), or null when the lease is not split. */
+  splitOn(lease, on = isoDate()) {
+    if (!lease || lease.split_bills !== true) return null;
+    let hit = null;
+    for (const s of this.splitsOf(lease)) if (s.effective_from <= on) hit = s;
+    return hit;
+  },
+
+  /** What needs doing about a lease's shares, or null: { reason, tenant_id, move_out_date, from }. */
+  splitAttention(lease) { return (lease && lease._split_attention) || null; },
+
+  /** Save a dated split: { effective_from, shares: [{ tenant_id, share }], reason }. */
+  async saveSplit(leaseId, split) {
+    return this.act('saveSplit', { lease_id: leaseId, ...split });
+  },
+
+  /** Take back a split nothing has been billed with yet. */
+  async removeSplit(leaseId, effectiveFrom) {
+    return this.act('removeSplit', { lease_id: leaseId, effective_from: effectiveFrom });
+  },
+
   /** What a tenant, unit or property owes now, worked out by the server. */
   owedBy(entity, id) {
     const row = this.byId(entity, id);

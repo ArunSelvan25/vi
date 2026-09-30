@@ -224,3 +224,74 @@ export function lateFeeFrom(lease, invoice) {
   const from = issued && issued > due ? issued : due;
   return iso(plusDays(from, (parseInt(lease.grace_days || 0, 10) || 0) + 1));
 }
+
+// ── split bills ─────────────────────────────────────────────────────────────
+//
+// A lease with split bills on raises one invoice per payer for each period,
+// each for their share. Who pays what is a dated split: the shares in force
+// on a period's first day bill that period. Nothing here re-spreads a share —
+// when a payer has left, the period is held until someone sets new shares.
+
+/**
+ * A lease's split rows (one per person) as dated splits, earliest first:
+ * [{ effective_from, reason, created_by, shares: [{ tenant_id, share }] }].
+ */
+export function groupSplits(rows) {
+  const by = {};
+  for (const r of rows || []) {
+    const key = String(r.effective_from || '');
+    if (!key) continue;
+    const g = by[key] || (by[key] = { effective_from: key, reason: r.reason || '', created_by: r.created_by || '', shares: [] });
+    g.shares.push({ tenant_id: String(r.tenant_id), share: round2(r.share) });
+  }
+  return Object.keys(by).sort().map(k => by[k]);
+}
+
+/** The split in force on `start` (yyyy-MM-dd), or null when the period is not split. */
+export function splitFor(splits, start) {
+  let hit = null;
+  for (const s of splits || []) if (s.effective_from <= start) hit = s;
+  return hit;
+}
+
+/**
+ * Why a split cannot bill a period starting on `start`, or null when it can:
+ * a payer moved out before the period began, or is no longer a co-tenant on
+ * the lease. The primary tenant always can.
+ *
+ * @returns {{ tenant_id, move_out_date, reason: 'moved_out'|'not_on_lease' } | null}
+ */
+export function splitHold(split, lease, occupants, start) {
+  if (!split) return null;
+  for (const s of split.shares) {
+    if (String(s.tenant_id) === String(lease.tenant_id)) continue;
+    const o = (occupants || []).find(x => String(x.tenant_id) === String(s.tenant_id));
+    if (!o || String(o.role) !== 'Co-tenant') return { tenant_id: s.tenant_id, move_out_date: '', reason: 'not_on_lease' };
+    if (o.move_out_date && String(o.move_out_date) < start) {
+      return { tenant_id: s.tenant_id, move_out_date: String(o.move_out_date), reason: 'moved_out' };
+    }
+  }
+  return null;
+}
+
+/**
+ * `amount` shared out by %, to the paisa. What rounding leaves over goes to
+ * the largest share — the primary tenant's on a tie, then the first listed.
+ *
+ * @returns [{ tenant_id, share, amount }] in the order given
+ */
+export function splitAmount(amount, shares, primaryId) {
+  const total = round2(amount);
+  const out = shares.map(s => ({ tenant_id: s.tenant_id, share: round2(s.share), amount: round2(total * s.share / 100) }));
+  const left = round2(total - out.reduce((sum, x) => sum + x.amount, 0));
+  if (left !== 0 && out.length) {
+    let pick = 0;
+    out.forEach((x, i) => {
+      const best = out[pick];
+      if (x.share > best.share ||
+          (x.share === best.share && String(x.tenant_id) === String(primaryId) && String(best.tenant_id) !== String(primaryId))) pick = i;
+    });
+    out[pick].amount = round2(out[pick].amount + left);
+  }
+  return out;
+}

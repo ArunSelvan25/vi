@@ -12,6 +12,7 @@ import { recordPaymentFor, showInvoice, showReceipt, openInvoiceForm, voidInvoic
          invoiceMessage } from './invoices.js';
 import { openRenewLease, openSettleDeposit } from './leases.js';
 import { householdList, openOccupants } from '../components/occupants.js';
+import { splitPanelBody, openUpdateShares, sharesText } from '../components/split.js';
 import { openGenerateRent } from './rentrun.js';
 import { addButton, tableAdd, panelActions, invoiceDefaults, addInvoice, addPayment, addDocument } from './adders.js';
 import { api } from '../api.js';
@@ -234,9 +235,15 @@ function rentPanel(lease, again) {
     } else if (c.state === 'open_termination') {
       content = notice('Terminated, but the end date is not the day the tenant left. Set it to bill the final days.', 'warn',
                        btn('Edit lease', 'edit', () => openEntityForm('leases', lease, { onSaved: again })));
+    } else if (c.state === 'split_update_needed') {
+      const held = c.periods[0].held;
+      content = notice(`${store.label('tenants', held.tenant_id)} ${held.reason === 'moved_out' ? 'moved out on ' + date(held.move_out_date) : 'is no longer a co-tenant'}` +
+                       ' and still has a share, so the rent waits until the shares are updated.', 'warn',
+                       store.can('manager') ? btn('Update shares', 'users', () => openUpdateShares(lease, { onDone: again })) : null);
     } else if (c.state === 'ready' || c.state === 'backlog') {
-      const current = c.periods.filter(p => p.kind === 'current');
-      const backlog = c.periods.filter(p => p.kind === 'backlog');
+      const open = c.periods.filter(p => !p.held);
+      const current = open.filter(p => p.kind === 'current');
+      const backlog = open.filter(p => p.kind === 'backlog');
       const first = current[0] || backlog[0];
       content = el('div', { class: 'stack' }, [
         el('p', { class: 'pay-progress-text' }, [
@@ -244,6 +251,8 @@ function rentPanel(lease, again) {
           backlog.length && current.length ? ` · and ${backlog.length} older unbilled period${backlog.length === 1 ? '' : 's'}` : ''
         ]),
         lines(first),
+        first.payers ? el('p', { class: 'muted small', text: 'One invoice each: ' + sharesText(first.payers) + '.' }) : null,
+        c.periods.some(p => p.held) ? el('p', { class: 'muted small neg', text: 'Later periods wait for new shares — see Rent split.' }) : null,
         c.late_fees.length ? el('p', { class: 'muted small', text: `${c.late_fees.length} late fee${c.late_fees.length === 1 ? '' : 's'} to decide on overdue invoices.` }) : null
       ]);
       action = raise;
@@ -327,6 +336,12 @@ function leasePage(lease, s, ctx) {
       action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: manageOccupants },
                                         [icon('users', 14), ' Manage']) : null
     }),
+    lease.split_bills === true
+      ? panel('Rent split', splitPanelBody(lease, { onChanged: again }), {
+          action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
+                    onClick: () => openUpdateShares(lease, { onDone: again }) }, [icon('users', 14), ' Update shares']) : null
+        })
+      : null,
     panel('Security deposit', el('div', { class: 'stack' }, [
       facts([
         ['Agreed', money(lease.deposit_amount)],

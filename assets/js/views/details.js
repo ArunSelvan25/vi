@@ -341,6 +341,18 @@ export function tenantDetail(id, ctx = {}) {
   return awaiting(() => store.detail('tenants', id), (summary) => tenantPage(tenant, summary, ctx));
 }
 
+/** How the rent of a lease someone shares reaches them: their own share, or the primary tenant's bill. */
+function sharedShare(lease, tenantId) {
+  const split = store.splitOn(lease);
+  const mine = split && split.shares.find(x => x.tenant_id === tenantId);
+  if (mine) return [` — pays ${mine.share}% of the rent on their own invoices. The rest is billed to `,
+                    ...split.shares.filter(x => x.tenant_id !== tenantId).flatMap((x, i, all) =>
+                      [i ? (i === all.length - 1 ? ' and ' : ', ') : '', ref('tenants', x.tenant_id)]), '.'];
+  if (split) return [' — pays no share of the rent; it is split between ',
+                     ...split.shares.flatMap((x, i, all) => [i ? (i === all.length - 1 ? ' and ' : ', ') : '', ref('tenants', x.tenant_id)]), '.'];
+  return [' — rent is billed to the primary tenant, ', ref('tenants', lease.tenant_id), '.'];
+}
+
 /** @param s the tenant's summary from the server (store.detail) */
 function tenantPage(tenant, s, ctx) {
   const id = tenant.id;
@@ -395,8 +407,8 @@ function tenantPage(tenant, s, ctx) {
       ]))), { flush: true, count: unpaid.length }) : null,
     sharedHome
       ? notice([`Lives on ${sharedHome.lease.id} as ${sharedHome.occupant.role === 'Occupant' ? 'an occupant' : 'a co-tenant'}` +
-                (sharedHome.occupant.relationship ? ` (${sharedHome.occupant.relationship.toLowerCase()})` : '') +
-                ' — rent is billed to the primary tenant, ', ref('tenants', sharedHome.lease.tenant_id), '.'], 'info')
+                (sharedHome.occupant.relationship ? ` (${sharedHome.occupant.relationship.toLowerCase()})` : ''),
+                ...sharedShare(sharedHome.lease, tenant.id)], 'info')
       : null,
     el('div', { class: 'grid-2' }, [
       panel('Current lease', activeLease ? leaseCard(activeLease) : sharedHome ? leaseCard(sharedHome.lease) : el('div', { class: 'stack' }, [

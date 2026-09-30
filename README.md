@@ -40,6 +40,9 @@ is ever left half-saved and two people can never overwrite each other's work.
   rent day for the time already lived, part months by the day, never twice; late
   fees are offered, never added on their own. See
   [docs/RENT_GENERATION.md](docs/RENT_GENERATION.md).
+- **Split bills between co-tenants** — each person gets their own invoice for
+  their share, pays and is chased on their own; shares are dated, and a
+  move-out asks for the new ones instead of guessing.
 - **Invoices with any mix of charges** — rent, electricity (EB), water and more as
   separate lines, each with its own GST rate.
 - **Accounting that holds up** — deposits are held money, not income; issued

@@ -55,10 +55,13 @@ function rentToBill() {
     const noDay = res.leases.filter(c => c.state === 'missing_rent_day' || c.state === 'open_termination');
     const due = ready.reduce((s, c) => s + c.periods.filter(p => p.kind === 'current').reduce((t, p) => t + p.amount, 0), 0);
     const fees = res.leases.reduce((n, c) => n + c.late_fees.length, 0);
+    // split leases whose payer moved out: rent waits for new shares
+    const shares = res.leases.filter(c => c.periods.some(p => p.held));
     const items = [
       ready.length ? `${ready.length} lease${ready.length === 1 ? '' : 's'} to bill this month · ${money(due)} rent` : null,
       backlog.length ? `${backlog.length} lease${backlog.length === 1 ? ' has' : 's have'} older months never billed` : null,
       noDay.length ? `${noDay.length} lease${noDay.length === 1 ? ' needs' : 's need'} a rent day or end date before billing` : null,
+      shares.length ? `${shares.length} split lease${shares.length === 1 ? ' needs' : 's need'} new shares — a payer moved out` : null,
       fees ? `${fees} late fee${fees === 1 ? '' : 's'} to decide on overdue invoices` : null
     ].filter(Boolean);
     const body = items.length

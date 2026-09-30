@@ -5,6 +5,7 @@ import { ITEM_CATEGORIES, RENT_DAY_OPTIONS, rentDayLabel } from '../schema.js';
 import { openEntityForm } from '../components/form.js';
 import { showInvoice, invoiceMessage } from './invoices.js';
 import { refreshView } from '../router.js';
+import { openUpdateShares, sharesText } from '../components/split.js';
 
 /**
  * Generate rent — three steps, then the result:
@@ -18,6 +19,12 @@ import { refreshView } from '../router.js';
  *                     (unticked), and a logged change to the rent.
  *   ③ Review          totals, warnings, a preview of any invoice; then issue
  *                     them or save them as drafts.
+ *
+ * On a lease with split bills each period becomes one invoice per payer, for
+ * their share: rent, electricity and shared charges are shared out by %, a
+ * charge can be put on one person only, and each person's rent share can be
+ * adjusted. A period whose payer has moved out is held until the shares are
+ * updated.
  *
  * The periods and rent come from the server (rentCandidates) and are worked
  * out again there when the invoices are raised (generateRent), so nothing here
@@ -33,7 +40,8 @@ const plural = (n, w, ws = w + 's') => `${n} ${n === 1 ? w : ws}`;
 /** Charges typed in here; rent, late fees and deposits have their own paths. */
 const EXTRA_CATEGORIES = ITEM_CATEGORIES.filter(c => !['Rent', 'Late Fee', 'Deposit'].includes(c));
 
-const SAVED_KEY = 'vipm.generateRent.v1';
+// v2: split bills added per-person charges and adjustments to what is kept
+const SAVED_KEY = 'vipm.generateRent.v2';
 const saved = {
   read() { try { return JSON.parse(localStorage.getItem(SAVED_KEY) || 'null'); } catch (e) { return null; } },
   write(v) { try { localStorage.setItem(SAVED_KEY, JSON.stringify(v)); } catch (e) { /* private mode: not kept */ } },
@@ -43,8 +51,29 @@ const saved = {
 const STATE_LABEL = {
   ready: ['Ready', 'ok'], backlog: ['Backlog', 'warn'], billed: ['Already billed', 'muted'],
   not_due: ['Not due yet', 'muted'], missing_rent_day: ['Rent day missing', 'danger'],
-  open_termination: ['Needs end date', 'danger']
+  open_termination: ['Needs end date', 'danger'], split_update_needed: ['Update shares', 'danger']
 };
+
+/**
+ * `amount` shared out by %, to the paisa, as the server does it (rent.js
+ * splitAmount): what rounding leaves over goes to the largest share, the
+ * primary tenant's on a tie.
+ */
+function shareOut(amount, payers, primaryId) {
+  const total = round2(amount);
+  const out = payers.map(p => ({ tenant_id: p.tenant_id, share: round2(p.share), amount: round2(total * p.share / 100) }));
+  const left = round2(total - out.reduce((s, x) => s + x.amount, 0));
+  if (left !== 0 && out.length) {
+    let pick = 0;
+    out.forEach((x, i) => {
+      const best = out[pick];
+      if (x.share > best.share || (x.share === best.share && x.tenant_id === primaryId && best.tenant_id !== primaryId)) pick = i;
+    });
+    out[pick].amount = round2(out[pick].amount + left);
+  }
+  return out;
+}
+const shareFigure = (n) => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 const range = (a, b) => (a === b ? date(a) : `${date(a)} – ${date(b)}`);
 const tenantName = (c) => store.label('tenants', c.tenant_id);
@@ -150,6 +179,9 @@ export async function openGenerateRent({ leaseId } = {}) {
    * answered, it is shown with the question instead.
    */
   function offersOf(c, choice) {
+    return offersWithHeld(c, choice).filter(o => !o.held);
+  }
+  function offersWithHeld(c, choice) {
     const ps = c.periods;
     if (ps[0] && ps[0].first_stub) {
       if (choice === 'join') {
@@ -180,6 +212,9 @@ export async function openGenerateRent({ leaseId } = {}) {
     return out;
   }
 
+  /** How many invoices an offer becomes: one per payer on a split lease. */
+  const invoicesIn = (o) => (o.payers ? o.payers.length : 1);
+
   /** Leases ticked whose first part month has not been answered. */
   const unanswered = () => run.list.filter(c => run.pick[c.lease_id]?.include && c.periods[0]?.first_stub &&
                                                 !run.pick[c.lease_id].choice);
@@ -192,7 +227,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     let w = run.work.get(key);
     if (!w) {
       w = { key, lease_id: c.lease_id, start: o.start, eb: { units: '', rate: c.last_eb_rate ?? '' }, extras: [],
-            adjust: null, fees: new Set(), notes: '', open: false };
+            adjust: null, adjusts: {}, fees: new Set(), notes: '', open: false };
       run.work.set(key, w);
     }
     return w;
@@ -223,9 +258,9 @@ export async function openGenerateRent({ leaseId } = {}) {
     }
     if (feeHolder(w.lease_id) === w.key) {
       for (const f of c.late_fees) {
-        if (w.fees.has(f.invoice_id)) {
+        if (w.fees.has(f.invoice_id) && feePayable(o, f)) {
           lines.push({ description: `Late fee · ${f.invoice_id} overdue since ${f.due_date}`, category: 'Late Fee',
-                       quantity: 1, unit_amount: f.fee, tax_rate: rate, locked: true });
+                       quantity: 1, unit_amount: f.fee, tax_rate: rate, locked: true, for_tenant: o.payers ? f.tenant_id : '' });
         }
       }
     }
@@ -240,14 +275,59 @@ export async function openGenerateRent({ leaseId } = {}) {
       return { ...l, amount, tax: round2(amount * rateOf / 100) };
     });
   }
-  const ebText = (eb) => `Electricity · ${figure(eb.units)} units @ ${store.settings.currency_symbol || '₹'}${figure(eb.rate)}`;
+  /** On a split invoice a late fee goes to whoever owes it — only if they pay a share of this one. */
+  const feePayable = (o, f) => !o.payers || o.payers.some(p => p.tenant_id === f.tenant_id);
 
-  function totalsOf(w) {
-    const lines = linesOf(w);
+  /**
+   * A split invoice as the people it is billed to: each one's lines — shared
+   * lines by share, their own lines in full, their rent adjustment — priced.
+   * Null for a lease that is not split.
+   */
+  function peopleOf(w) {
+    const c = candidateOf(w.lease_id), o = findOffer(w.lease_id, w.start);
+    if (!o || !o.payers) return null;
+    const per = new Map(o.payers.map(p => [p.tenant_id, []]));
+    for (const l of linesOf(w)) {
+      if (l.for_tenant) { per.get(l.for_tenant)?.push(l); continue; }
+      const rateOf = isFigure(l.tax_rate) ? figure(l.tax_rate) : 0;
+      for (const part of shareOut(l.amount, o.payers, c.tenant_id)) {
+        per.get(part.tenant_id).push({ ...l, description: `${l.description} · ${part.share}% of ${shareFigure(l.amount)}`,
+                                       quantity: 1, unit_amount: part.amount, amount: part.amount,
+                                       tax: round2(part.amount * rateOf / 100) });
+      }
+    }
+    return o.payers.map(p => {
+      const lines = per.get(p.tenant_id);
+      const rentShare = round2(lines.filter(l => l.category === 'Rent').reduce((s, l) => s + l.amount, 0));
+      const a = w.adjusts[p.tenant_id];
+      if (a && isFigure(a.amount) && round2(figure(a.amount)) !== rentShare) {
+        const diff = round2(figure(a.amount) - rentShare);
+        lines.push({ description: 'Rent adjustment', category: 'Rent', quantity: 1, unit_amount: diff, amount: diff,
+                     tax: round2(diff * (c.gst_rate || 0) / 100), locked: true });
+      }
+      return { tenant_id: p.tenant_id, share: p.share, rentShare, lines, ...sums(lines) };
+    });
+  }
+
+  const sums = (lines) => {
     const rent = round2(lines.filter(l => l.category === 'Rent').reduce((s, l) => s + l.amount, 0));
     const other = round2(lines.filter(l => l.category !== 'Rent').reduce((s, l) => s + l.amount, 0));
     const tax = round2(lines.reduce((s, l) => s + l.tax, 0));
-    return { lines, rent, other, tax, total: round2(rent + other + tax) };
+    return { rent, other, tax, total: round2(rent + other + tax) };
+  };
+
+  const ebText = (eb) => `Electricity · ${figure(eb.units)} units @ ${store.settings.currency_symbol || '₹'}${figure(eb.rate)}`;
+
+  /** An invoice's figures; a split one's are its people's added up, and `people` has each. */
+  function totalsOf(w) {
+    const people = peopleOf(w);
+    if (!people) {
+      const lines = linesOf(w);
+      return { lines, ...sums(lines), people: null };
+    }
+    const lines = people.flatMap(p => p.lines);
+    return { lines, rent: round2(people.reduce((s, p) => s + p.rent, 0)), other: round2(people.reduce((s, p) => s + p.other, 0)),
+             tax: round2(people.reduce((s, p) => s + p.tax, 0)), total: round2(people.reduce((s, p) => s + p.total, 0)), people };
   }
 
   /** What is wrong with an invoice's entries, if anything; the first problem is enough. */
@@ -261,6 +341,13 @@ export async function openGenerateRent({ leaseId } = {}) {
       if (!(isFigure(w.adjust.amount) && figure(w.adjust.amount) >= 0)) return `${who}: the adjusted rent must be a number of 0 or more.`;
       if (!String(w.adjust.reason || '').trim()) return `${who}: give a reason for changing the rent.`;
     }
+    for (const [id, a] of Object.entries(w.adjusts || {})) {
+      const name = store.label('tenants', id);
+      if (!(isFigure(a.amount) && figure(a.amount) >= 0)) return `${who}: ${name}'s adjusted rent must be a number of 0 or more.`;
+      if (!String(a.reason || '').trim()) return `${who}: give a reason for changing ${name}'s rent share.`;
+    }
+    const people = peopleOf(w);
+    if (people && people.some(p => p.total < 0)) return `${who}: an invoice cannot come to less than zero.`;
     for (const x of w.extras) {
       if (!String(x.description || '').trim()) return `${who}: every added charge needs a description.`;
       if (!isFigure(x.unit_amount)) return `${who}: "${x.description}" needs an amount.`;
@@ -295,7 +382,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     let dropped = 0;
     for (const w of prior.work || []) {
       if (!findOffer(w.lease_id, w.start)) { dropped++; continue; }
-      run.work.set(w.key, { ...w, fees: new Set(w.fees || []), open: false });
+      run.work.set(w.key, { ...w, adjusts: w.adjusts || {}, fees: new Set(w.fees || []), open: false });
     }
     // what step 1 now chooses decides the list; anything no longer offered goes
     syncWork();
@@ -381,8 +468,8 @@ export async function openGenerateRent({ leaseId } = {}) {
     function paint() {
       listHost.textContent = '';
       const shown = run.list.filter(matches);
-      const billable = shown.filter(c => ['ready', 'backlog', 'missing_rent_day', 'open_termination'].includes(c.state) && !c.ended);
-      const ended = shown.filter(c => c.ended && ['ready', 'backlog', 'open_termination'].includes(c.state));
+      const billable = shown.filter(c => ['ready', 'backlog', 'missing_rent_day', 'open_termination', 'split_update_needed'].includes(c.state) && !c.ended);
+      const ended = shown.filter(c => c.ended && ['ready', 'backlog', 'open_termination', 'split_update_needed'].includes(c.state));
       const quiet = shown.filter(c => ['billed', 'not_due'].includes(c.state));
       if (run.only && shown.length === 0) {
         listHost.append(el('p', { class: 'muted rr-empty', text: 'Nothing on this lease is waiting to be billed.' }));
@@ -446,8 +533,27 @@ export async function openGenerateRent({ leaseId } = {}) {
           footBtn('Set the end date', () => openEntityForm('leases', store.byId('leases', c.lease_id), { onSaved: () => load() }), 'btn-ghost btn-sm')
         ]));
       }
+      if (c.state === 'split_update_needed') row.append(el('div', { class: 'rr-lease-body' }, [heldNote(c)]));
       if (canBill) row.append(periodsBlock(c, pick, offers));
       return row;
+    }
+
+    /** Periods waiting for new shares, and the way to set them. */
+    function heldNote(c) {
+      const held = c.periods.filter(p => p.held);
+      if (!held.length) return null;
+      const h = held[0].held;
+      const who = store.label('tenants', h.tenant_id);
+      return el('div', { class: 'notice notice-warn notice-row rr-note' }, [
+        icon('alert', 16),
+        el('span', { class: 'notice-text', text: `${who} ${h.reason === 'moved_out' ? 'moved out on ' + date(h.move_out_date) : 'is no longer a co-tenant'} ` +
+          `and still has a share, so ${held.length === 1 ? range(held[0].start, held[0].end) + ' waits' : plural(held.length, 'period') + ' wait'} ` +
+          'until the shares are updated.' }),
+        footBtn('Update shares', () => {
+          const lease = store.byId('leases', c.lease_id);
+          if (lease) openUpdateShares(lease, { onDone: () => load() });
+        }, 'btn-ghost btn-sm')
+      ]);
     }
 
     function periodsBlock(c, pick, offers) {
@@ -508,7 +614,8 @@ export async function openGenerateRent({ leaseId } = {}) {
           box,
           el('span', { class: 'rr-period-dates' }, [
             el('strong', { text: range(o.start, o.end) }),
-            el('small', { class: 'muted', text: `due ${date(o.due)}` + (o.cycles > 1 ? ` · ${o.cycles} months` : '') })
+            el('small', { class: 'muted', text: `due ${date(o.due)}` + (o.cycles > 1 ? ` · ${o.cycles} months` : '') }),
+            o.payers ? el('small', { class: 'muted rr-split-text', text: 'Split: ' + sharesText(o.payers) }) : null
           ]),
           el('span', { class: 'rr-period-tags' }, [
             o.kind === 'backlog' ? badge('Backlog', 'warn') : o.due < run.asOf ? badge('Past due', 'danger') : null,
@@ -519,6 +626,8 @@ export async function openGenerateRent({ leaseId } = {}) {
         ]));
       }
 
+      const heldHere = heldNote(c);
+      if (heldHere) blockBody.append(heldHere);
       const backlog = offers.filter(o => o.kind === 'backlog');
       if (backlog.length) {
         blockBody.append(el('div', { class: 'rr-inline-actions' }, [
@@ -586,12 +695,13 @@ export async function openGenerateRent({ leaseId } = {}) {
       foot.textContent = '';
       const list = chosen();
       const total = list.reduce((s, x) => s + x.o.amount, 0);
+      const count = list.reduce((n, x) => n + invoicesIn(x.o), 0);
       const waiting = unanswered();
       const hint = waiting.length
         ? el('span', { class: 'rr-foot-warn', text: `Choose how to bill the first part month for ${waiting.map(tenantName).join(', ')}.` })
         : null;
       foot.append(
-        footSummary([el('strong', { text: plural(list.length, 'invoice') }), ' · rent ', el('strong', { text: money(total) }), hint]),
+        footSummary([el('strong', { text: plural(count, 'invoice') }), ' · rent ', el('strong', { text: money(total) }), hint]),
         footBtn('Cancel', tryClose),
         footBtn('Next: edit invoices', () => {
           if (unanswered().length) return;
@@ -668,7 +778,8 @@ export async function openGenerateRent({ leaseId } = {}) {
 
     body.append(el('section', { class: 'rr-addall' }, [
       el('div', { class: 'rr-addall-head' }, [el('strong', { text: 'Add a charge to every invoice' }),
-        el('small', { class: 'muted', text: 'Each invoice can still remove it below.' })]),
+        el('small', { class: 'muted', text: 'Each invoice can still remove it below. On a split lease it is shared by share; ' +
+                                             'its details can put it on one person instead.' })]),
       allErr,
       el('div', { class: 'rr-addall-row' }, [allCat, allDesc, allAmt, allGst, addAll])
     ]));
@@ -689,13 +800,14 @@ export async function openGenerateRent({ leaseId } = {}) {
       const sum = works.reduce((s, x) => s + totalsOf(x.w).total, 0);
       footTotal.textContent = money(sum);
     };
+    const count = works.reduce((n, x) => n + invoicesIn(x.o), 0);
 
     for (const { c, o, w } of works) grid.append(invoiceBlock(c, o, w, refreshFoot));
     body.append(grid);
 
     const error = el('p', { class: 'form-error rr-foot-error', hidden: true });
     foot.append(
-      footSummary([el('strong', { text: plural(works.length, 'invoice') }), ' · total ', footTotal, error]),
+      footSummary([el('strong', { text: plural(count, 'invoice') }), ' · total ', footTotal, error]),
       footBtn('Back', () => { run.step = 1; draw(); }),
       footBtn('Next: review', () => {
         const problem = works.map(x => problemOf(x.w)).find(Boolean);
@@ -718,11 +830,13 @@ export async function openGenerateRent({ leaseId } = {}) {
     const toggle = el('button', { class: 'btn btn-ghost btn-sm rr-toggle', type: 'button', 'aria-expanded': String(!!w.open) },
                       [w.open ? 'Hide' : 'Details']);
 
+    const splitLine = o.payers ? el('small', { class: 'muted rr-split-text' }) : null;
     const update = () => {
       const t = totalsOf(w);
       rentCell.textContent = money(t.rent);
       otherCell.textContent = t.other ? money(t.other) : '—';
       totalCell.textContent = money(t.total);
+      if (splitLine) splitLine.textContent = t.people.map(p => `${store.label('tenants', p.tenant_id)} ${money(p.total)}`).join(' · ');
       onChange();
       remember();
     };
@@ -740,13 +854,15 @@ export async function openGenerateRent({ leaseId } = {}) {
     const flags = [
       o.kind === 'backlog' ? badge('Backlog', 'warn') : null,
       o.final ? badge('Final bill', 'info') : null,
-      fees.length ? badge(plural(fees.length, 'late fee') + ' to decide', 'warn') : null
+      fees.length ? badge(plural(fees.length, 'late fee') + ' to decide', 'warn') : null,
+      o.payers ? badge(`Split · ${plural(o.payers.length, 'invoice')}`, 'info') : null
     ];
 
     const row = el('div', { class: 'rr-grid-row', role: 'row' }, [
       el('span', { class: 'rr-cell-who', role: 'cell' }, [
         el('strong', { text: tenantName(c) }),
         el('small', { class: 'muted', text: `${unitName(c)} · ${range(o.start, o.end)} · due ${date(o.due)}` }),
+        splitLine,
         el('span', { class: 'rr-flags' }, flags)
       ]),
       el('span', { role: 'cell', class: 'rr-cell', dataset: { label: 'Rent' } }, [rentCell]),
@@ -765,24 +881,30 @@ export async function openGenerateRent({ leaseId } = {}) {
       detail.append(el('div', { class: 'rr-block' }, [
         el('div', { class: 'rr-block-head' }, [
           el('strong', { text: 'Rent' }),
-          w.adjust ? null : el('button', { class: 'link', type: 'button', onClick: () => {
+          w.adjust || o.payers ? null : el('button', { class: 'link', type: 'button', onClick: () => {
             w.adjust = { amount: String(o.amount), reason: '' }; update(); paintDetail();
           } }, [icon('edit', 14), 'Adjust rent…'])
         ]),
         explainRent(c, o),
         w.adjust ? adjustEditor() : null
       ]));
+      if (t.people) detail.append(splitBlock(t.people));
 
       if (fees.length) {
         detail.append(el('div', { class: 'rr-block' }, [
           el('div', { class: 'rr-block-head' }, [el('strong', { text: 'Late fees' }),
             el('small', { class: 'muted', text: 'Tick a fee to charge it on this invoice. Unticked fees are offered again next time.' })]),
           ...fees.map(f => {
+            if (!feePayable(o, f)) {
+              return el('div', { class: 'rr-fee' }, [el('small', { class: 'muted', text:
+                `Late fee ${money(f.fee)} on ${f.invoice_id} (${store.label('tenants', f.tenant_id)}): they pay no share of this invoice, ` +
+                'so it can only be charged on the overdue invoice itself.' })]);
+            }
             const box = el('input', { type: 'checkbox', checked: w.fees.has(f.invoice_id) || null });
             box.addEventListener('change', () => { box.checked ? w.fees.add(f.invoice_id) : w.fees.delete(f.invoice_id); update(); paintDetail(); });
             return el('div', { class: 'rr-fee' }, [
               el('label', { class: 'check' }, [box, el('span', {}, [
-                `Late fee ${money(f.fee)} · `,
+                `Late fee ${money(f.fee)} · `, o.payers ? store.label('tenants', f.tenant_id) + ' · ' : '',
                 el('a', { href: '#/invoices/' + encodeURIComponent(f.invoice_id), target: '_blank', rel: 'noopener', text: f.invoice_id }),
                 ` was due ${date(f.due_date)}, ${money(f.balance)} still owing`
               ])]),
@@ -837,6 +959,46 @@ export async function openGenerateRent({ leaseId } = {}) {
       ]);
     }
 
+    /** Each person's invoice: their share, what it comes to, and a change to their rent share. */
+    function splitBlock(people) {
+      return el('div', { class: 'rr-block' }, [
+        el('div', { class: 'rr-block-head' }, [el('strong', { text: 'Split' }),
+          el('small', { class: 'muted', text: 'One invoice each. Rent, electricity and shared charges by share.' })]),
+        ...people.map(p => {
+          const name = store.label('tenants', p.tenant_id);
+          const a = w.adjusts[p.tenant_id];
+          return el('div', { class: 'rr-person' }, [
+            el('div', { class: 'kv' }, [
+              el('span', {}, [el('strong', { text: name }), ` · ${p.share}% · rent ${money(p.rentShare)}`]),
+              el('strong', { text: money(p.total) })
+            ]),
+            a ? personAdjust(p, a) : el('button', { class: 'link small', type: 'button', onClick: () => {
+              w.adjusts[p.tenant_id] = { amount: String(p.rentShare), reason: '' }; update(); paintDetail();
+            } }, [icon('edit', 14), `Adjust ${name}'s rent…`])
+          ]);
+        })
+      ]);
+    }
+
+    function personAdjust(p, a) {
+      const name = store.label('tenants', p.tenant_id);
+      const amount = el('input', { class: 'input', inputmode: 'decimal', value: a.amount, 'aria-label': `${name}'s rent` });
+      const reason = el('input', { class: 'input', value: a.reason, placeholder: 'e.g. smaller room this month',
+                                   'aria-label': `Reason for changing ${name}'s rent` });
+      amount.addEventListener('input', () => { a.amount = amount.value; update(); });
+      reason.addEventListener('input', () => { a.reason = reason.value; remember(); });
+      return el('div', { class: 'rr-adjust' }, [
+        el('div', { class: 'form-grid' }, [
+          el('div', { class: 'field' }, [el('label', { text: `${name}'s rent` }), amount,
+            el('small', { class: 'help', text: `Their share: ${money(p.rentShare)}. The difference is its own line, "Rent adjustment".` })]),
+          el('div', { class: 'field' }, [el('label', {}, ['Reason ', el('span', { class: 'req', text: '*' })]), reason,
+            el('small', { class: 'help', text: 'Kept with the invoice and in the activity log; not printed.' })])
+        ]),
+        el('button', { class: 'link small', type: 'button', onClick: () => { delete w.adjusts[p.tenant_id]; update(); paintDetail(); } },
+           ['Keep the share'])
+      ]);
+    }
+
     function extraRow(x) {
       const desc = el('input', { class: 'input rr-x-desc', value: x.description, placeholder: 'Description', 'aria-label': 'Description' });
       const cat = el('select', { class: 'input', 'aria-label': 'Category' },
@@ -845,14 +1007,21 @@ export async function openGenerateRent({ leaseId } = {}) {
       const amt = el('input', { class: 'input', inputmode: 'decimal', value: x.unit_amount, placeholder: 'Amount', 'aria-label': 'Amount' });
       const gst = el('input', { class: 'input', inputmode: 'decimal', value: x.tax_rate, placeholder: 'GST %', 'aria-label': 'GST %' });
       const lineAmt = el('span', { class: 'num rr-x-amount' });
+      // on a split invoice: shared by share, or one person pays it in full
+      const whoPays = o.payers ? el('select', { class: 'input rr-x-who', 'aria-label': 'Who pays' }, [
+        el('option', { value: '', text: 'Everyone (split)' }),
+        ...o.payers.map(p => el('option', { value: p.tenant_id, selected: x.for_tenant === p.tenant_id || null },
+                                [store.label('tenants', p.tenant_id) + ' only']))
+      ]) : null;
       const recalc = () => {
         lineAmt.textContent = money((isFigure(x.quantity) ? figure(x.quantity) : 1) * (isFigure(x.unit_amount) ? figure(x.unit_amount) : 0));
       };
       const bind = (input, key) => input.addEventListener(input.tagName === 'SELECT' ? 'change' : 'input',
         () => { x[key] = input.value; recalc(); update(); });
       bind(desc, 'description'); bind(cat, 'category'); bind(qty, 'quantity'); bind(amt, 'unit_amount'); bind(gst, 'tax_rate');
+      if (whoPays) whoPays.addEventListener('change', () => { x.for_tenant = whoPays.value; update(); paintDetail(); });
       recalc();
-      return el('div', { class: 'rr-extra line-row' }, [desc, cat, qty, amt, gst, lineAmt,
+      return el('div', { class: 'rr-extra line-row' + (whoPays ? ' has-who' : '') }, [desc, cat, qty, amt, gst, whoPays, lineAmt,
         el('button', { class: 'icon-btn danger', type: 'button', title: 'Remove this charge', 'aria-label': 'Remove this charge',
                        onClick: () => { w.extras = w.extras.filter(e => e !== x); update(); paintDetail(); } }, [icon('trash', 15)])]);
     }
@@ -916,6 +1085,10 @@ export async function openGenerateRent({ leaseId } = {}) {
   function drawReview() {
     const works = chosen().map(({ c, o }) => ({ c, o, w: workFor(c, o), t: totalsOf(workFor(c, o)) }));
     const total = round2(works.reduce((s, x) => s + x.t.total, 0));
+    // the invoices themselves: a split lease's period is one per person
+    const rows = works.flatMap(x => (x.t.people
+      ? x.t.people.map(p => ({ ...x, who: p.tenant_id, share: p.share, t: p }))
+      : [{ ...x, who: x.c.tenant_id, share: null }]));
     const byProperty = {};
     for (const x of works) byProperty[x.c.property_id] = round2((byProperty[x.c.property_id] || 0) + x.t.total);
 
@@ -930,11 +1103,15 @@ export async function openGenerateRent({ leaseId } = {}) {
     for (const x of works.filter(x => x.w.adjust && round2(figure(x.w.adjust.amount)) !== x.o.amount)) {
       warnings.push(`${unitName(x.c)}: rent changed ${money(x.o.amount)} → ${money(figure(x.w.adjust.amount))} (${x.w.adjust.reason.trim()}).`);
     }
+    for (const x of rows.filter(x => x.share !== null && x.w.adjusts[x.who] && round2(figure(x.w.adjusts[x.who].amount)) !== x.t.rentShare)) {
+      warnings.push(`${unitName(x.c)}: ${store.label('tenants', x.who)}'s rent changed ${money(x.t.rentShare)} → ` +
+                    `${money(figure(x.w.adjusts[x.who].amount))} (${x.w.adjusts[x.who].reason.trim()}).`);
+    }
     const fees = works.reduce((n, x) => n + x.t.lines.filter(l => l.category === 'Late Fee').length, 0);
     if (fees) warnings.push(`${plural(fees, 'late fee')} will be charged.`);
 
     body.append(el('div', { class: 'stat-row rr-review-stats' }, [
-      el('div', { class: 'stat' }, [el('span', { class: 'stat-label', text: 'Invoices' }), el('strong', { class: 'stat-value', text: String(works.length) })]),
+      el('div', { class: 'stat' }, [el('span', { class: 'stat-label', text: 'Invoices' }), el('strong', { class: 'stat-value', text: String(rows.length) })]),
       el('div', { class: 'stat' }, [el('span', { class: 'stat-label', text: 'Total' }), el('strong', { class: 'stat-value', text: money(total) })]),
       ...Object.entries(byProperty).map(([p, v]) => el('div', { class: 'stat' }, [
         el('span', { class: 'stat-label', text: store.label('properties', p) }), el('strong', { class: 'stat-value', text: money(v) })]))
@@ -949,8 +1126,9 @@ export async function openGenerateRent({ leaseId } = {}) {
     const table = el('div', { class: 'table-scroll rr-review-table' }, [el('table', { class: 'data-table' }, [
       el('thead', {}, [el('tr', {}, ['Tenant', 'Period', 'Due', 'Rent', 'Other', 'GST', 'Total', ''].map((h, i) =>
         el('th', { class: i >= 3 && i <= 6 ? 'num' : '', text: h })))]),
-      el('tbody', {}, works.map(x => el('tr', {}, [
-        el('td', { class: 'rr-r-who' }, [el('strong', { text: tenantName(x.c) }), el('br'), el('small', { class: 'muted', text: unitName(x.c) })]),
+      el('tbody', {}, rows.map(x => el('tr', {}, [
+        el('td', { class: 'rr-r-who' }, [el('strong', { text: store.label('tenants', x.who) }), el('br'),
+          el('small', { class: 'muted', text: unitName(x.c) + (x.share !== null ? ` · ${x.share}% share` : '') })]),
         el('td', { dataset: { label: 'Period' }, text: range(x.o.start, x.o.end) }),
         el('td', { dataset: { label: 'Due' }, text: date(x.o.due) }),
         el('td', { class: 'num', dataset: { label: 'Rent' }, text: money(x.t.rent) }),
@@ -986,10 +1164,10 @@ export async function openGenerateRent({ leaseId } = {}) {
       }
     };
     foot.append(
-      footSummary([el('strong', { text: plural(works.length, 'invoice') }), ' · ', el('strong', { text: money(total) }), error]),
+      footSummary([el('strong', { text: plural(rows.length, 'invoice') }), ' · ', el('strong', { text: money(total) }), error]),
       footBtn('Back', () => { run.step = 2; draw(); }),
       footBtn('Save as drafts', go('draft'), 'btn-ghost'),
-      footBtn(`Issue ${plural(works.length, 'invoice')}`, go('issue'), 'btn-primary')
+      footBtn(`Issue ${plural(rows.length, 'invoice')}`, go('issue'), 'btn-primary')
     );
   }
 
@@ -1000,22 +1178,33 @@ export async function openGenerateRent({ leaseId } = {}) {
     }
     for (const x of w.extras) {
       extras.push({ description: x.description.trim(), category: x.category, quantity: String(x.quantity).trim() === '' ? 1 : x.quantity,
-                    unit_amount: x.unit_amount, tax_rate: x.tax_rate });
+                    unit_amount: x.unit_amount, tax_rate: x.tax_rate,
+                    ...(o.payers && x.for_tenant ? { for_tenant: x.for_tenant } : {}) });
     }
+    const people = o.payers ? peopleOf(w) : null;
     return {
       lease_id: c.lease_id, period_start: o.start, period_end: o.end, rent: o.amount,
       join_first: o.join ? true : o.separate ? false : undefined,
       extras,
-      adjust: w.adjust && round2(figure(w.adjust.amount)) !== o.amount ? { amount: w.adjust.amount, reason: w.adjust.reason.trim() } : null,
-      late_fees: feeHolder(c.lease_id) === w.key ? [...w.fees] : [],
-      notes: w.notes.trim()
+      adjust: !o.payers && w.adjust && round2(figure(w.adjust.amount)) !== o.amount ? { amount: w.adjust.amount, reason: w.adjust.reason.trim() } : null,
+      late_fees: feeHolder(c.lease_id) === w.key ? [...w.fees].filter(id => {
+        const f = c.late_fees.find(x => x.invoice_id === id);
+        return f && feePayable(o, f);
+      }) : [],
+      notes: w.notes.trim(),
+      // a split lease: who pays what as shown (the server checks it), and any changed rent share
+      ...(o.payers ? {
+        payers: o.payers,
+        adjusts: people.filter(p => w.adjusts[p.tenant_id] && round2(figure(w.adjusts[p.tenant_id].amount)) !== p.rentShare)
+          .map(p => ({ tenant_id: p.tenant_id, amount: w.adjusts[p.tenant_id].amount, reason: w.adjusts[p.tenant_id].reason.trim() }))
+      } : {})
     };
   }
 
   /** The invoice as the tenant will see it, before it has a number. */
-  function preview({ c, o, t }) {
+  function preview({ c, o, t, who }) {
     const inv = {
-      id: 'Preview', status: 'Unpaid', type: 'Rent', tenant_id: c.tenant_id, unit_id: c.unit_id, property_id: c.property_id,
+      id: 'Preview', status: 'Unpaid', type: 'Rent', tenant_id: who || c.tenant_id, unit_id: c.unit_id, property_id: c.property_id,
       lease_id: c.lease_id, period_start: o.start, period_end: o.end, issue_date: run.asOf, due_date: o.due,
       amount: round2(t.rent + t.other), tax: t.tax, total: t.total, amount_paid: 0, balance: t.total,
       notes: workFor(c, o).notes

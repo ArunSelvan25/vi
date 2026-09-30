@@ -2,6 +2,7 @@ import { el, icon, badge, date, modal, toast, today, confirmDialog } from '../ui
 import { store } from '../store.js';
 import { OCCUPANT_ROLES, RELATIONSHIPS } from '../schema.js';
 import { ref, copyable, avatar } from './detail.js';
+import { askAboutShares } from './split.js';
 
 /**
  * Everyone living on a lease besides its primary tenant.
@@ -24,9 +25,10 @@ const telHref = (phone) => 'tel:' + String(phone).replace(/[^\d+]/g, '');
  * @param primary      () => the primary tenant's id, as currently chosen
  * @param createPerson (done) => opens the new-tenant form, calling done(tenant) once saved
  * @param lease        the lease's dates, to keep move-in / move-out inside its term
+ * @param onChange     called whenever who is on the lease, their role or dates change
  * @returns {{ el, value, seen, validate, syncPrimary }}
  */
-export function occupantEditor({ occupants = [], primary = () => '', createPerson, lease = {} } = {}) {
+export function occupantEditor({ occupants = [], primary = () => '', createPerson, lease = {}, onChange } = {}) {
   const list = el('div', { class: 'occ-rows' });
   const empty = el('p', { class: 'occ-empty muted small', text:
     'Only the primary tenant so far. Add anyone else who lives in the unit — a flatmate, spouse or family member.' });
@@ -57,6 +59,7 @@ export function occupantEditor({ occupants = [], primary = () => '', createPerso
       }
     }
     empty.hidden = rows.length > 0;
+    onChange?.();
   };
 
   function addRow(o = {}) {
@@ -82,6 +85,7 @@ export function occupantEditor({ occupants = [], primary = () => '', createPerso
     ]);
     const row = { id: o.id || '', _v: o._v || '', person, role, relationship, moveIn, moveOut, node };
     person.addEventListener('change', syncChoices);
+    for (const input of [role, moveIn, moveOut]) input.addEventListener('change', () => onChange?.());
     remove.addEventListener('click', () => {
       rows.splice(rows.indexOf(row), 1);
       node.remove();
@@ -161,7 +165,7 @@ export function occupantEditor({ occupants = [], primary = () => '', createPerso
 // ── the household, shown on a lease page ────────────────────────────────────
 
 /** A person on the lease, with the details a landlord reaches for. */
-function personRow(tenantId, role, occupant, actions) {
+function personRow(tenantId, role, occupant, actions, share) {
   const t = store.byId('tenants', tenantId);
   const name = t ? t.full_name : tenantId;
   const past = occupant && !store.isLivingThere(occupant);
@@ -175,7 +179,8 @@ function personRow(tenantId, role, occupant, actions) {
       el('div', { class: 'occ-person-name' }, [
         ref('tenants', tenantId),
         badge(past ? 'Moved out' : role),
-        occupant && occupant.relationship ? el('span', { class: 'muted small', text: occupant.relationship }) : null
+        occupant && occupant.relationship ? el('span', { class: 'muted small', text: occupant.relationship }) : null,
+        share ? el('span', { class: 'split-pill', title: 'Pays this share of the rent', text: 'pays ' + share + '%' }) : null
       ]),
       el('div', { class: 'occ-person-meta muted small' }, [
         t && t.phone ? copyable(t.phone, { label: 'Phone', href: telHref(t.phone), compact: true }) : null,
@@ -200,6 +205,8 @@ export function householdList(lease, { onChanged } = {}) {
   const all = store.occupantsOf(lease);
   const current = all.filter(o => store.isLivingThere(o));
   const past = all.filter(o => !store.isLivingThere(o));
+  const split = store.splitOn(lease);
+  const shareOf = (id) => (split ? (split.shares.find(s => s.tenant_id === id) || {}).share : undefined);
 
   const makePrimary = (o) => el('button', {
     class: 'btn btn-ghost btn-sm', type: 'button', title: 'Bill the rent to this person from now on',
@@ -221,8 +228,8 @@ export function householdList(lease, { onChanged } = {}) {
   }, ['Make primary']);
 
   return el('div', { class: 'occ-household' }, [
-    personRow(lease.tenant_id, 'Primary', null),
-    ...current.map(o => personRow(o.tenant_id, o.role, o, canEdit && live ? [makePrimary(o)] : [])),
+    personRow(lease.tenant_id, 'Primary', null, [], shareOf(lease.tenant_id)),
+    ...current.map(o => personRow(o.tenant_id, o.role, o, canEdit && live ? [makePrimary(o)] : [], shareOf(o.tenant_id))),
     current.length ? null : el('p', { class: 'muted small occ-alone', text: 'Nobody else is recorded as living here.' }),
     past.length ? el('p', { class: 'occ-subhead muted small', text: 'Moved out' }) : null,
     ...past.map(o => personRow(o.tenant_id, o.role, o, []))
@@ -256,10 +263,13 @@ export function openOccupants(lease, { onDone, createPerson } = {}) {
           const btn = e.currentTarget;
           btn.disabled = true; btn.textContent = 'Saving…';
           try {
+            const before = store.splitAttention(lease);
             await store.saveOccupants(lease.id, editor.value(), editor.seen);
             toast('Occupants saved', 'ok');
             close();
             onDone?.();
+            // a payer moving out, or a new co-tenant, on a split lease: ask for the new shares now
+            askAboutShares(lease.id, before, { onDone });
           } catch (err) {
             btn.disabled = false; btn.textContent = 'Save occupants';
             error.hidden = false; error.textContent = err.message;

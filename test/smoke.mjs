@@ -1020,6 +1020,94 @@ await step('a co-tenant\'s page says whose lease they live on', async () => {
   if (!/billed to the primary tenant, Anita Rao/.test(notes)) throw new Error('no billing note: ' + notes);
 });
 
+await step('split bills: shares set in the lease form, one invoice per person from Generate rent', async () => {
+  await page.evaluate(() => { location.hash = '#/leases/LSE-00001'; });
+  await page.waitForSelector('.occ-household', { timeout: 5000 });
+  await clickText('.head-actions .btn', /^\s*Edit$/);
+  await page.waitForSelector('.modal .split-field input[type=checkbox]', { timeout: 5000 });
+  await page.click('.modal .split-field input[type=checkbox]');
+  await page.waitForSelector('.modal .split-share', { timeout: 5000 });
+  // the first period not billed yet is looked up for the start date
+  await page.waitForFunction(() => document.querySelector('.modal .split-from input')?.value, { timeout: 5000 });
+  const people = await page.$$eval('.modal .split-row', r => r.map(x => x.textContent));
+  if (people.length !== 2 || !/Anita Rao/.test(people[0]) || !/Priya Shah/.test(people[1])) throw new Error('shares for ' + JSON.stringify(people));
+  await clickText('.modal .split-foot .btn', /Equal shares/);
+  const total = await page.$eval('.modal .split-total', e => e.textContent);
+  if (!/Total 100%/.test(total)) throw new Error('total reads ' + total);
+  await clickText('.modal-foot .btn', /Save changes/);
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 8000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('.panel h3')].some(h => /Rent split/.test(h.textContent)), { timeout: 5000 });
+  const pills = await page.$$eval('.split-pill', p => p.map(x => x.textContent));
+  if (pills.join() !== 'pays 50%,pays 50%') throw new Error('household shows ' + JSON.stringify(pills));
+
+  await page.evaluate(async () => { (await import('/assets/js/views/rentrun.js')).openGenerateRent({ leaseId: 'LSE-00001' }); });
+  await page.waitForSelector('.rr-lease .rr-period', { timeout: 8000 });
+  const split = await page.$$eval('.rr-split-text', s => s.map(x => x.textContent));
+  if (!split.length || !/Anita Rao 50% · Priya Shah 50%/.test(split[0])) throw new Error('periods say ' + JSON.stringify(split));
+  // the oldest month never billed
+  await page.evaluate(() => {
+    const box = document.querySelector('.rr-lease .rr-period input:not(:checked)');
+    box.click();
+  });
+  await page.waitForFunction(() => /2 invoices/.test(document.querySelector('.rr-foot-summary')?.textContent || ''), { timeout: 3000 });
+  const next = () => page.evaluate(() => [...document.querySelectorAll('.rr-foot button')].find(b => /^Next/.test(b.textContent)).click());
+  await next();
+  await page.waitForSelector('.rr-grid-row', { timeout: 5000 });
+  const flags = await page.$eval('.rr-flags', e => e.textContent);
+  if (!/Split · 2 invoices/.test(flags)) throw new Error('flags ' + flags);
+  await next();
+  await page.waitForSelector('.rr-review-table', { timeout: 5000 });
+  const rows = await page.$$eval('.rr-review-table tbody tr', r => r.map(x => x.querySelector('.rr-r-who').textContent));
+  if (rows.length !== 2 || !/Anita Rao/.test(rows[0]) || !/Priya Shah.*50% share/.test(rows[1])) throw new Error('review ' + JSON.stringify(rows));
+  await page.evaluate(() => [...document.querySelectorAll('.rr-foot button')].find(b => /Save as drafts/.test(b.textContent)).click());
+  await page.waitForSelector('.rr-result-head', { timeout: 8000 });
+  const head = await page.$eval('.rr-result-head h3', e => e.textContent);
+  if (!/2 invoices saved as drafts/.test(head)) throw new Error('result: ' + head);
+  const billed = await page.$$eval('.rr-result-row', r => r.map(x => x.textContent));
+  if (!billed.some(t => /Anita Rao/.test(t)) || !billed.some(t => /Priya Shah/.test(t))) throw new Error('billed ' + JSON.stringify(billed));
+  await page.evaluate(() => [...document.querySelectorAll('.rr-foot button')].find(b => /Done/.test(b.textContent)).click());
+  await page.waitForFunction(() => !document.querySelector('.rr-modal'), { timeout: 5000 });
+
+  // Priya moves out: the app asks for the new shares rather than changing them
+  await page.evaluate(() => { location.hash = '#/leases/LSE-00001'; });
+  await page.waitForSelector('.occ-household', { timeout: 5000 });
+  await page.evaluate(() => [...document.querySelectorAll('.panel')].find(p => /Occupants/.test(p.querySelector('h3').textContent))
+    .querySelector('.panel-head button').click());
+  await page.waitForSelector('.modal .occ-row', { timeout: 5000 });
+  await page.evaluate(() => {
+    const out = [...document.querySelectorAll('.modal .occ-row')].find(r => r.querySelector('.occ-person').value === 'TNT-00003')
+      .querySelector('input[aria-label="Moved out"]');
+    out.value = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    out.dispatchEvent(new Event('change'));
+  });
+  await clickText('.modal-foot .btn', /Save occupants/);
+  await page.waitForFunction(() => /Update shares/.test(document.querySelector('.modal h2')?.textContent || ''), { timeout: 8000 });
+  const ask = await page.$eval('.modal', m => m.textContent);
+  if (!/Priya Shah moved out/.test(ask)) throw new Error('the prompt reads ' + ask.slice(0, 200));
+  const prefilled = await page.$$eval('.modal .split-share', i => i.map(x => x.value));
+  if (prefilled.join() !== '50') throw new Error('prefilled ' + JSON.stringify(prefilled));
+  const shown = await page.$eval('.modal .split-total', e => e.textContent);
+  if (!/Total 50%/.test(shown)) throw new Error('total reads ' + shown);
+  await clickText('.modal-foot .btn', /Later/);
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 5000 });
+  const banner = await page.evaluate(() => [...document.querySelectorAll('.panel')]
+    .find(p => /Rent split/.test(p.querySelector('h3').textContent))?.textContent || '');
+  if (!/moved out/.test(banner)) throw new Error('no notice on the lease page: ' + banner.slice(0, 200));
+
+  // the drafts, the move-out and the split are not needed by the steps after this one
+  await page.evaluate(async () => {
+    const post = async (action, payload) => (await (await fetch('/api', { method: 'POST', body: JSON.stringify({
+      action, token: localStorage.getItem('vipm.token'), payload }) })).json());
+    const drafts = (await post('page', { table: 'Invoices', preset: 'drafts', limit: 50 })).data.rows || [];
+    for (const d of drafts) await post('remove', { table: 'Invoices', id: d.id });
+    const { store } = await import('/assets/js/store.js');
+    const occ = store.occupantsOf(store.byId('leases', 'LSE-00001')).map(o => ({ ...o, move_out_date: '' }));
+    await post('saveOccupants', { lease_id: 'LSE-00001', occupants: occ });
+    await post('update', { table: 'Leases', id: 'LSE-00001', data: { split_bills: false } });
+    await store.refresh();
+  });
+});
+
 await step('the invoice editor prices GST per line', async () => {
   await go('billing', 'Billing');
   await clickText('button', /New invoice/);

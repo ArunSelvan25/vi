@@ -2,6 +2,7 @@ import { el, modal, toast } from '../ui.js';
 import { store, REMOTE } from '../store.js';
 import { entities, formFields, GSTIN_PATTERN } from '../schema.js';
 import { occupantEditor } from './occupants.js';
+import { splitSection, askAboutShares } from './split.js';
 
 /**
  * A choice among a growing table's rows — a payment's invoice. The browser
@@ -128,10 +129,11 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
 
   // A lease lists everyone else living in the unit right under its primary
   // tenant, and saves them in the same request as the lease itself.
-  let occupants = null;
+  let occupants = null, split = null;
   if (entity === 'leases' && controls['tenant_id']) {
     const primarySelect = controls['tenant_id'];
     occupants = occupantEditor({
+      onChange: () => split?.refresh(),
       occupants: isEdit ? store.occupantsOf(row) : [],
       primary: () => primarySelect.value,
       // the term as saved; the server checks move dates against the term being saved
@@ -143,13 +145,26 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
       } })
     });
     primarySelect.addEventListener('change', () => occupants.syncPrimary());
-    wrappers['tenant_id'].after(el('div', { class: 'field field-wide occ-field' }, [
+    const occField = el('div', { class: 'field field-wide occ-field' }, [
       el('div', { class: 'occ-field-head' }, [
         el('span', { class: 'occ-field-title', text: 'Occupants' }),
-        el('small', { class: 'help', text: 'Everyone else living in the unit. Only the primary tenant is billed.' })
+        el('small', { class: 'help', text: 'Everyone else living in the unit. Only the primary tenant is billed, unless the bills are split below.' })
       ]),
       occupants.el
-    ]));
+    ]);
+    wrappers['tenant_id'].after(occField);
+
+    // who pays what share, when the bills are split between the tenants
+    split = splitSection({
+      lease: isEdit ? row : null,
+      primary: () => primarySelect.value,
+      occupants: () => occupants.value(),
+      startDate: () => controls['start_date']?.value || '',
+      rent: () => Number(controls['rent_amount']?.value || 0)
+    });
+    primarySelect.addEventListener('change', () => split.refresh());
+    controls['rent_amount']?.addEventListener('input', () => split.refresh());
+    occField.after(split.el);
   }
 
   // Picking a unit fills rent/deposit from the unit record.
@@ -209,7 +224,7 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
             error.textContent = 'End date cannot be before the start date.';
             return;
           }
-          const occupantProblem = occupants && occupants.validate();
+          const occupantProblem = (occupants && occupants.validate()) || (split && split.problem());
           if (occupantProblem) {
             error.hidden = false;
             error.textContent = occupantProblem;
@@ -228,13 +243,18 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
           btn.textContent = 'Saving…';
           try {
             // the version the form was opened on: a save over someone else's is refused
-            const extra = occupants ? { occupants: occupants.value(), occupants_seen: occupants.seen } : undefined;
+            const splitValue = split ? split.value() : null;
+            if (splitValue) data.split_bills = splitValue.split_bills;
+            const extra = occupants ? { occupants: occupants.value(), occupants_seen: occupants.seen,
+                                        ...(splitValue && splitValue.split ? { split: splitValue.split } : {}) } : undefined;
+            const attentionBefore = entity === 'leases' && isEdit ? store.splitAttention(row) : null;
             const saved = isEdit
               ? await store.update(entity, row.id, data, { expectedVersion: row._v, extra })
               : await store.create(entity, data, { extra });
             toast(`${def.singular} ${isEdit ? 'updated' : 'created'}`, 'ok');
             close();
             onSaved?.(saved);
+            if (entity === 'leases' && saved && saved.id) askAboutShares(saved.id, attentionBefore, { onDone: () => onSaved?.(saved) });
           } catch (err) {
             btn.disabled = false;
             btn.textContent = isEdit ? 'Save changes' : 'Create ' + def.singular.toLowerCase();

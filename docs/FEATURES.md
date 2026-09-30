@@ -53,6 +53,17 @@
   to it), with how they relate to the primary tenant and when they moved in or
   out. They are added straight from the lease form — including someone not yet
   on record, through *New person* — or from *Manage* on the lease page.
+- **Split bills between tenants.** Switch it on for a lease and give the
+  primary tenant and each co-tenant a share (60 / 40, or equal). Each rent
+  period is then billed as **one invoice per person** for their share, so each
+  pays, is reminded and is chased on their own — one can be paid while the
+  other is still owed. Rent, electricity and charges added to all are shared;
+  any other charge can go to one person only, and a person's rent can be
+  adjusted with a reason. A late fee goes only to whoever is late, at their
+  share. Shares are dated: when a payer moves out the app asks for the new
+  shares, and holds the rent after the move-out until they are set — nothing is
+  re-spread on its own. The deposit stays with the primary tenant. See
+  [RENT_GENERATION.md](RENT_GENERATION.md#split-bills).
 - **Change the primary tenant** from the lease page: an occupant becomes the
   person billed and the previous primary stays on as a co-tenant. Invoices
   already raised stay with whoever they were billed to; settling the deposit
