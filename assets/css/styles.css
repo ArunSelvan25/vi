@@ -3848,3 +3848,16 @@ body.qv-open-body { overflow: hidden; }
   .link-btn { padding: 8px 12px; }
   .crumbs { min-height: 28px; align-items: center; }
 }
+/* panel heads: when the title and its buttons do not fit side by side (narrow phone, wide font), the buttons wrap below */
+@media (max-width: 600px) {
+  .panel-head { flex-wrap: wrap; row-gap: 8px; }
+  .panel-head h3 { min-width: 0; }
+  .panel-head > .panel-actions, .panel-head > .btn { max-width: 100%; }
+}
+/* two figures to a row on a phone: icon above the label, as Billing's figures, so the amount gets the card's full width */
+@media (max-width: 420px) {
+  .stat-row > .stat:has(.stat-icon) { grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .stat-row > .stat:has(.stat-icon) > * { grid-column: 1; }
+  .stat-row > .stat .stat-icon { grid-row: auto; width: 32px; height: 32px; border-radius: 10px; margin-bottom: 8px; }
+  .stat-row .stat-value { font-size: 19px; min-width: 0; overflow-wrap: anywhere; }
+}
