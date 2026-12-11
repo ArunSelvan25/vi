@@ -16,6 +16,7 @@ import { splitPanelBody, openUpdateShares, sharesText } from '../components/spli
 import { openGenerateRent } from './rentrun.js';
 import { addButton, tableAdd, panelActions, invoiceDefaults, addInvoice, addPayment, addDocument } from './adders.js';
 import { api } from '../api.js';
+import { feature } from '../features.js';
 
 /** An API deployed before Generate rent: leave its panel out rather than show an error. */
 const outdatedApi = (err) => (/Unknown action/.test(err.message) ? null : Promise.reject(err));
@@ -304,33 +305,39 @@ function leasePage(lease, s, ctx) {
   const newPayment = () => addPayment(scope);
 
   let t = null;
+  const lateFee = Number(lease.late_fee)
+    ? money(lease.late_fee) + (Number(lease.grace_days) ? ` after ${lease.grace_days} day${Number(lease.grace_days) === 1 ? '' : 's'}` : '')
+    : null;
+  // Each thing is said once: the term, the rent and the deposit together here,
+  // the actions in the page header.
   const overview = () => el('div', { class: 'tab-stack' }, [
     renewedTo
       ? notice(['Renewed as ', ref('leases', renewedTo.id, { text: renewedTo.id }),
                 ` from ${date(renewedTo.start_date)}.`], 'info')
       : lease.status === 'Active' && left !== null && left <= alertDays
-        ? notice(`This lease ends in ${left} day${left === 1 ? '' : 's'} (${date(lease.end_date)}).`, 'warn',
-                 canRenew ? btn('Renew', 'renew', () => openRenewLease(lease, { onDone: again })) : null)
+        ? notice(`This lease ends in ${left} day${left === 1 ? '' : 's'} (${date(lease.end_date)}).` +
+                 (canRenew ? ' Use Renew above to carry it on.' : ''), 'warn')
         : null,
     panel('Term', el('div', { class: 'stack' }, [
       termProgress(lease),
       facts([
         ['Rent now', money(rentNow) + ' / mo'],
-        ['Base rent', money(lease.rent_amount) + ' / mo'],
-        ['Billing', lease.frequency || 'Monthly'],
+        rentNow !== Number(lease.rent_amount) ? ['Base rent', money(lease.rent_amount) + ' / mo'] : null,
+        lease.frequency && lease.frequency !== 'Monthly' ? ['Billing', lease.frequency] : null,
         ['Rent day', rentDayLabel(lease.rent_day) || null],
-        ['Escalation', Number(lease.escalation_pct) ? lease.escalation_pct + '% yearly' : 'None'],
+        Number(lease.escalation_pct) ? ['Escalation', lease.escalation_pct + '% yearly'] : null,
         escalation ? ['Next increase', `${date(escalation.on)} → ${money(escalation.rent)}`] : null,
-        ['Grace days', lease.grace_days !== '' && lease.grace_days !== undefined ? String(lease.grace_days) : null],
-        ['Late fee', Number(lease.late_fee) ? money(lease.late_fee) : null],
-        ['GST on rent', Number(lease.gst_rate) ? lease.gst_rate + '%' : null]
+        ['Late fee', lateFee],
+        ['GST on rent', Number(lease.gst_rate) ? lease.gst_rate + '%' : null],
+        ['Security deposit', money(lease.deposit_amount)],
+        ['Deposit received', money(ledger.received)],
+        ledger.applied ? ['Applied to arrears', money(ledger.applied)] : null,
+        ledger.refunded ? ['Deposit refunded', money(ledger.refunded)] : null,
+        ['Deposit held now', money(ledger.held), ledger.held > 0 ? 'ok' : null],
+        lease.notes ? ['Notes', el('span', { class: 'prewrap', text: lease.notes }), null, true] : null
       ])
     ])),
     rentPanel(lease, again),
-    el('div', { class: 'grid-2' }, [
-      panel('Primary tenant', tenantCard(tenant)),
-      panel('Unit', unitCard(unit))
-    ]),
     panel('Occupants', householdList(lease, { onChanged: again }), {
       count: 1 + others.length,
       action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: manageOccupants },
@@ -342,20 +349,6 @@ function leasePage(lease, s, ctx) {
                     onClick: () => openUpdateShares(lease, { onDone: again }) }, [icon('users', 14), ' Update shares']) : null
         })
       : null,
-    panel('Security deposit', el('div', { class: 'stack' }, [
-      facts([
-        ['Agreed', money(lease.deposit_amount)],
-        ['Received', money(ledger.received)],
-        ledger.applied ? ['Applied to arrears', money(ledger.applied)] : null,
-        ledger.refunded ? ['Refunded', money(ledger.refunded)] : null,
-        ['Held now', money(ledger.held), ledger.held > 0 ? 'ok' : null],
-        ['Status', badge(lease.deposit_status || 'Pending')]
-      ])
-    ]), {
-      action: store.can('manager') && ledger.held > 0
-        ? el('button', { class: 'btn btn-ghost btn-sm', onClick: () => openSettleDeposit(lease, { onDone: again }) }, ['Settle deposit'])
-        : null
-    }),
     el('div', { class: 'grid-2' }, [
       panel('Recent invoices', recordList(s.recentInvoices, invoiceRow,
         { limit: 5, empty: 'No invoices on this lease yet.' }),
@@ -375,8 +368,8 @@ function leasePage(lease, s, ctx) {
     { key: 'payments', label: 'Payments', count: s.counts.payments,
       render: () => paymentTable({ scope }, { hide: ['tenant_id', 'property_id'], exportName: 'lease-' + id + '-payments',
                                              add: tableAdd('Record payment', newPayment) }) },
-    { key: 'documents', label: 'Documents', count: s.counts.documents,
-      render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Lease', id)) }) },
+    feature('documents') ? { key: 'documents', label: 'Documents', count: s.counts.documents,
+      render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Lease', id)) }) } : null,
     { key: 'activity', label: 'Activity',
       render: () => awaiting(() => store.history('leases', id), (h) =>
         panel('Activity', timeline(eventsFor({ leases: [lease], invoices: h.invoices, payments: h.payments }))), { inline: true }) }
@@ -406,35 +399,13 @@ function leasePage(lease, s, ctx) {
     ],
     stats: statRow([
       stat('Current rent', money(rentNow), null, 'per month'),
-      stat('Outstanding', money(outstanding), outstanding > 0 ? 'danger' : 'ok'),
-      stat('Collected', money(collected), 'ok', 'on this lease'),
+      stat('Outstanding', money(outstanding), outstanding > 0 ? 'danger' : 'ok', `${money(collected)} collected`),
       stat('Deposit held', money(ledger.held)),
       lease.status === 'Active' && left !== null
         ? stat('Ends in', `${left} day${left === 1 ? '' : 's'}`, left <= alertDays ? 'warn' : null, date(lease.end_date))
         : stat(lease.status === 'Upcoming' ? 'Starts' : 'Ended', date(lease.status === 'Upcoming' ? lease.start_date : lease.end_date))
     ]),
-    main: t.el,
-    aside: [
-      panel('Lease details', props([
-        ['Lease ID', copyable(id, { label: 'Lease ID', mono: true })],
-        ['Primary tenant', ref('tenants', lease.tenant_id)],
-        ['Occupants', others.length ? el('span', {}, others.flatMap((o, i) => [i ? ', ' : '', ref('tenants', o.tenant_id)]))
-                                    : 'Primary tenant only'],
-        ['Property', ref('properties', lease.property_id)],
-        ['Unit', ref('units', lease.unit_id, { short: true })],
-        ['Start date', date(lease.start_date)],
-        ['End date', lease.end_date ? date(lease.end_date) : 'Open-ended'],
-        ['Billing frequency', lease.frequency || 'Monthly'],
-        ['Rent day', rentDayLabel(lease.rent_day) || null],
-        ['Monthly rent (base)', money(lease.rent_amount)],
-        ['Security deposit', money(lease.deposit_amount)],
-        ['Renewed from', lease.renewed_from ? ref('leases', lease.renewed_from, { text: lease.renewed_from }) : null],
-        ['Renewed as', renewedTo ? ref('leases', renewedTo.id, { text: renewedTo.id }) : null],
-        ['Notes', lease.notes ? el('span', { class: 'prewrap', text: lease.notes }) : null],
-        ['Created', lease.created_at ? date(lease.created_at) : null],
-        ['Last updated', lease.updated_at ? date(lease.updated_at) : null]
-      ]))
-    ]
+    main: t.el
   });
 }
 

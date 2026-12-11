@@ -213,17 +213,6 @@ export function billingView(ctx = {}) {
   ], { active: tab, urlFor: (key) => address(key, key === tab ? show : '') });
 
   const view = el('div', { class: 'view billing' }, [
-    el('div', { class: 'page-hero' }, [
-      el('div', { class: 'page-hero-copy' }, [
-        el('span', { class: 'eyebrow', text: 'Money' }),
-        el('h1', { text: 'Billing' }),
-        el('p', { class: 'muted', text: 'Invoices you have raised and the payments received against them.' })
-      ]),
-      el('div', { class: 'page-meta' }, [
-        el('span', { class: 'page-pill' }, [plural(figures.invoices || 0, 'invoice')]),
-        el('span', { class: 'page-pill' }, [plural(figures.payments || 0, 'payment')])
-      ])
-    ]),
     el('div', { class: 'view-head' }, [
       el('div', {}, [
         el('h1', { text: 'Billing' }),

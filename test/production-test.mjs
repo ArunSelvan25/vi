@@ -1060,8 +1060,18 @@ await probe('overdue rent past its grace is offered a late fee on Generate rent'
   const overdue = (await box.readTable('Invoices')).filter(i => i.status === 'Overdue' && i.type !== 'Deposit');
   const offered = (await c('rentCandidates', {})).data.leases[0].late_fees;
   if (!overdue.length) return 'test set-up: nothing overdue';
-  return offered.length === overdue.length && offered.every(f => f.fee === 500)
-    ? null : `${overdue.length} overdue rent invoices, ${offered.length} late fees offered`;
+  // A fee can be charged from the day after the grace days end (5 here, counted
+  // from the due date), so the newest invoice may be overdue and still inside
+  // its grace — as it is on the 11th of a month. That one must not be offered.
+  const plus = (iso, n) => {
+    const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+  };
+  const past = overdue.filter(i => plus(i.due_date, 5 + 1) <= box.today()).map(i => i.id).sort();
+  if (!past.length) return 'test set-up: nothing past its grace';
+  const got = offered.map(f => f.invoice_id).sort();
+  return got.join() === past.join() && offered.every(f => f.fee === 500)
+    ? null : `${past.length} of ${overdue.length} overdue rent invoices are past their grace, ${offered.length} late fees offered`;
 });
 
 console.log('\n— a payment entered on the Payments page —');

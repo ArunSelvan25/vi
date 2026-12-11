@@ -6,9 +6,15 @@ import { openEntityForm } from '../components/form.js';
 import { showInvoice, invoiceMessage } from './invoices.js';
 import { refreshView } from '../router.js';
 import { openUpdateShares, sharesText } from '../components/split.js';
+import { feature } from '../features.js';
 
 /**
- * Generate rent — three steps, then the result:
+ * Generate rent. In an ordinary month — every lease simply has this month's
+ * rent ready, with nothing to decide — it opens on one screen: the invoices,
+ * a place for the electricity units, and Issue. Anything that needs a decision
+ * (older months never billed, a first part month, a late fee, split shares, a
+ * lease that cannot be billed yet) opens the three steps instead, and "All
+ * options" leads to them from the one screen at any time:
  *
  *   ① Select leases   every lease and what it can be billed today. This
  *                     month's rent is ticked; older unbilled months (backlog)
@@ -85,6 +91,10 @@ const unitName = (c) => store.label('units', c.unit_id);
 export async function openGenerateRent({ leaseId } = {}) {
   const run = {
     step: 1,
+    /** the one-screen route; false once the three steps are asked for */
+    quick: false,
+    /** on the one screen: the invoices unticked, left out of this run (work keys) */
+    skip: new Set(),
     asOf: '',
     list: [],
     /** lease_id → { include, choice: null|'separate'|'join', on: Set of offer keys } */
@@ -121,7 +131,9 @@ export async function openGenerateRent({ leaseId } = {}) {
   document.body.append(backdrop);
 
   const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
-  const dirty = () => run.step > 1 || run.work.size > 0;
+  const typedIn = (w) => String(w.eb.units).trim() !== '' || w.extras.length > 0 || !!w.adjust ||
+                         Object.keys(w.adjusts || {}).length > 0 || w.fees.size > 0 || !!w.notes.trim();
+  const dirty = () => (run.quick ? [...run.work.values()].some(typedIn) : run.step > 1 || run.work.size > 0);
   async function tryClose() {
     if (run.result) { close(); refreshView(); return; }
     if (run.busy) return;
@@ -137,6 +149,24 @@ export async function openGenerateRent({ leaseId } = {}) {
   }
 
   // ── loading ─────────────────────────────────────────────────────────────
+  let loadedOnce = false;
+
+  /**
+   * An ordinary month: something is ready, and nothing asks for a decision.
+   * Every lease in view is either plainly ready — this month's rent, whole or
+   * a last part month, one tenant paying — or has nothing due. Anything else
+   * (backlog, a first part month, a late fee to decide, split shares, a rent
+   * invoice with no period, a lease that cannot be billed) needs the steps.
+   */
+  function isOrdinary() {
+    if (run.resumable) return false;
+    const inView = run.list.filter(c => !run.only || c.lease_id === run.only);
+    const quiet = (c) => ['billed', 'not_due'].includes(c.state);
+    const plain = (c) => c.state === 'ready' && !c.ended && !c.late_fees.length && !c.unperioded.length &&
+      c.periods.every(p => p.kind === 'current' && !p.first_stub && !p.held && !p.payers && !p.final);
+    return inView.some(c => c.state === 'ready') && inView.every(c => quiet(c) || plain(c));
+  }
+
   async function load() {
     body.textContent = '';
     body.append(el('div', { class: 'loading' }, [el('div', { class: 'spinner' }), el('span', { text: 'Working out what is due…' })]));
@@ -151,6 +181,13 @@ export async function openGenerateRent({ leaseId } = {}) {
       const prior = saved.read();
       run.resumable = !run.work.size && prior && prior.asOf && prior.asOf.slice(0, 7) === run.asOf.slice(0, 7) &&
                       prior.work && prior.work.length ? prior : null;
+      // the first time only: a reload after fixing something stays where it was
+      if (!loadedOnce) {
+        loadedOnce = true;
+        if (isOrdinary()) { run.quick = true; syncWork(); }
+      } else if (run.quick && !isOrdinary()) {
+        run.quick = false; run.step = 1;
+      }
       draw();
     } catch (err) {
       body.textContent = '';
@@ -366,6 +403,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       if (!run.work.size) return;
+      if (run.quick && ![...run.work.values()].some(typedIn)) return;
       saved.write({
         asOf: run.asOf, savedAt: new Date().toISOString(),
         pick: Object.fromEntries(Object.entries(run.pick).map(([k, p]) => [k, { include: p.include, choice: p.choice, on: [...p.on] }])),
@@ -396,6 +434,7 @@ export async function openGenerateRent({ leaseId } = {}) {
   function draw() {
     const labels = ['Select leases', 'Edit invoices', 'Review'];
     stepBar.textContent = '';
+    stepBar.hidden = run.quick && !run.result;
     labels.forEach((label, i) => {
       const n = i + 1;
       const state = run.result ? 'done' : n < run.step ? 'done' : n === run.step ? 'current' : '';
@@ -407,6 +446,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     body.textContent = '';
     foot.textContent = '';
     if (run.result) drawResult();
+    else if (run.quick) drawEdit();
     else if (run.step === 1) drawSelect();
     else if (run.step === 2) drawEdit();
     else drawReview();
@@ -753,13 +793,14 @@ export async function openGenerateRent({ leaseId } = {}) {
   // ── ② edit invoices ───────────────────────────────────────────────────────
   function drawEdit() {
     const works = chosen().map(({ c, o }) => ({ c, o, w: workFor(c, o) }));
+    const gstOn = feature('gst');
 
     // add a charge to every invoice at once
     const allCat = el('select', { class: 'input', 'aria-label': 'Category' },
                       EXTRA_CATEGORIES.map(cat => el('option', { value: cat, selected: cat === 'Maintenance' || null }, [cat])));
     const allDesc = el('input', { class: 'input', placeholder: 'Description, e.g. Maintenance charge', 'aria-label': 'Description' });
     const allAmt = el('input', { class: 'input', inputmode: 'decimal', placeholder: 'Amount', 'aria-label': 'Amount' });
-    const allGst = el('input', { class: 'input', inputmode: 'decimal', placeholder: 'GST %', 'aria-label': 'GST %' });
+    const allGst = el('input', { class: 'input', inputmode: 'decimal', placeholder: 'GST %', 'aria-label': 'GST %', hidden: !gstOn });
     const allErr = el('p', { class: 'form-error', hidden: true });
     const addAll = footBtn('Add to all', () => {
       allErr.hidden = true;
@@ -776,13 +817,37 @@ export async function openGenerateRent({ leaseId } = {}) {
       remember(); draw();
     }, 'btn-ghost');
 
-    body.append(el('section', { class: 'rr-addall' }, [
-      el('div', { class: 'rr-addall-head' }, [el('strong', { text: 'Add a charge to every invoice' }),
-        el('small', { class: 'muted', text: 'Each invoice can still remove it below. On a split lease it is shared by share; ' +
-                                             'its details can put it on one person instead.' })]),
-      allErr,
-      el('div', { class: 'rr-addall-row' }, [allCat, allDesc, allAmt, allGst, addAll])
-    ]));
+    const addAllRow = el('div', { class: 'rr-addall-row' + (gstOn ? '' : ' no-gst') }, [allCat, allDesc, allAmt, allGst, addAll]);
+    if (run.quick) {
+      // one screen: say what it is, and keep the less common things a click away
+      body.append(el('div', { class: 'rr-quick-note' }, [
+        el('span', { class: 'muted', text: `This month's rent, ready to issue. Type in electricity units where there are any.` }),
+        el('button', { class: 'link', type: 'button', title: 'Choose leases, bill older months, review before issuing',
+                       onClick: () => {
+                         // nothing typed yet: start the steps clean, so closing them asks nothing
+                         // what was unticked here stays unticked in step 1
+                         for (const w of run.work.values()) if (run.skip.has(w.key)) run.pick[w.lease_id].include = false;
+                         run.skip.clear();
+                         if (![...run.work.values()].some(typedIn)) run.work.clear();
+                         run.quick = false; run.step = 1; draw();
+                       } }, ['All options'])
+      ]));
+      body.append(el('details', { class: 'rr-addall-fold' }, [
+        el('summary', { text: 'Add a charge to every invoice' }),
+        el('section', { class: 'rr-addall' }, [
+          el('small', { class: 'muted', text: 'For example a maintenance charge. Each invoice can still remove it under Details.' }),
+          allErr, addAllRow
+        ])
+      ]));
+    } else {
+      body.append(el('section', { class: 'rr-addall' }, [
+        el('div', { class: 'rr-addall-head' }, [el('strong', { text: 'Add a charge to every invoice' }),
+          el('small', { class: 'muted', text: 'Each invoice can still remove it below. On a split lease it is shared by share; ' +
+                                               'its details can put it on one person instead.' })]),
+        allErr,
+        addAllRow
+      ]));
+    }
 
     const grid = el('div', { class: 'rr-grid', role: 'table', 'aria-label': 'Invoices' }, [
       el('div', { class: 'rr-grid-head', role: 'row' }, [
@@ -796,9 +861,17 @@ export async function openGenerateRent({ leaseId } = {}) {
       ])
     ]);
     const footTotal = el('strong');
+    const footCount = el('strong');
+    // on the one screen an invoice can be unticked: it stays in view, and out of the run
+    const active = () => (run.quick ? works.filter(x => !run.skip.has(x.w.key)) : works);
+    let issueBtn = null, draftBtn = null;
     const refreshFoot = () => {
-      const sum = works.reduce((s, x) => s + totalsOf(x.w).total, 0);
-      footTotal.textContent = money(sum);
+      const list = active();
+      footTotal.textContent = money(list.reduce((s, x) => s + totalsOf(x.w).total, 0));
+      if (!issueBtn) return;
+      footCount.textContent = plural(list.length, 'invoice');
+      issueBtn.textContent = `Issue ${plural(list.length, 'invoice')}`;
+      issueBtn.disabled = draftBtn.disabled = !list.length;
     };
     const count = works.reduce((n, x) => n + invoicesIn(x.o), 0);
 
@@ -806,6 +879,42 @@ export async function openGenerateRent({ leaseId } = {}) {
     body.append(grid);
 
     const error = el('p', { class: 'form-error rr-foot-error', hidden: true });
+    if (run.quick) {
+      // issue from here: checked, confirmed once, then sent
+      const go = (mode) => async (e) => {
+        const btn = e.currentTarget;
+        const list = active();
+        if (!list.length) return;
+        error.hidden = true;
+        const problem = list.map(x => problemOf(x.w)).find(Boolean);
+        if (problem) { error.hidden = false; error.textContent = problem; return; }
+        const priced = list.map(x => ({ ...x, t: totalsOf(x.w) }));
+        if (mode === 'issue') {
+          const total = round2(priced.reduce((sum, x) => sum + x.t.total, 0));
+          const warnings = reviewWarnings(priced, priced.map(x => ({ ...x, who: x.c.tenant_id, share: null })));
+          const left = works.length - list.length;
+          const sure = await confirmDialog({
+            title: `Issue ${plural(list.length, 'invoice')}?`,
+            message: `${money(total)} in all. An issued invoice is owed straight away; it can be voided later, but not deleted.` +
+                     (left ? ` ${plural(left, 'lease is', 'leases are')} left out and can be billed later.` : '') +
+                     (warnings.length ? ' Note: ' + warnings.join(' ') : ''),
+            confirmLabel: `Issue ${plural(list.length, 'invoice')}`, danger: false
+          });
+          if (!sure) return;
+        }
+        await send(mode, list, btn, error);
+      };
+      draftBtn = footBtn('Save as drafts', go('draft'), 'btn-ghost');
+      issueBtn = footBtn('Issue', go('issue'), 'btn-primary');
+      foot.append(
+        footSummary([footCount, ' · total ', footTotal, error]),
+        footBtn('Cancel', tryClose),
+        draftBtn,
+        issueBtn
+      );
+      refreshFoot();
+      return;
+    }
     foot.append(
       footSummary([el('strong', { text: plural(count, 'invoice') }), ' · total ', footTotal, error]),
       footBtn('Back', () => { run.step = 1; draw(); }),
@@ -858,9 +967,13 @@ export async function openGenerateRent({ leaseId } = {}) {
       o.payers ? badge(`Split · ${plural(o.payers.length, 'invoice')}`, 'info') : null
     ];
 
+    // the one screen has no step for choosing leases, so each row carries its own tick
+    const include = run.quick ? el('input', { type: 'checkbox', checked: !run.skip.has(w.key) || null,
+                                              'aria-label': 'Bill ' + tenantName(c) }) : null;
     const row = el('div', { class: 'rr-grid-row', role: 'row' }, [
       el('span', { class: 'rr-cell-who', role: 'cell' }, [
-        el('strong', { text: tenantName(c) }),
+        include ? el('label', { class: 'rr-pick' }, [include, el('strong', { text: tenantName(c) })])
+                : el('strong', { text: tenantName(c) }),
         el('small', { class: 'muted', text: `${unitName(c)} · ${range(o.start, o.end)} · due ${date(o.due)}` }),
         splitLine,
         el('span', { class: 'rr-flags' }, flags)
@@ -936,7 +1049,7 @@ export async function openGenerateRent({ leaseId } = {}) {
       detail.append(el('div', { class: 'rr-detail-totals' }, [
         el('div', { class: 'kv' }, [el('span', { text: 'Rent' }), el('strong', { text: money(t.rent) })]),
         el('div', { class: 'kv' }, [el('span', { text: 'Other charges' }), el('strong', { text: money(t.other) })]),
-        el('div', { class: 'kv' }, [el('span', { text: 'GST' }), el('strong', { text: money(t.tax) })]),
+        t.tax || feature('gst') ? el('div', { class: 'kv' }, [el('span', { text: 'GST' }), el('strong', { text: money(t.tax) })]) : null,
         el('div', { class: 'kv kv-strong' }, [el('span', { text: 'Total' }), el('strong', { text: money(t.total) })])
       ]));
     }
@@ -1005,7 +1118,8 @@ export async function openGenerateRent({ leaseId } = {}) {
                      EXTRA_CATEGORIES.map(cc => el('option', { value: cc, selected: cc === x.category || null }, [cc])));
       const qty = el('input', { class: 'input', inputmode: 'decimal', value: x.quantity, 'aria-label': 'Quantity' });
       const amt = el('input', { class: 'input', inputmode: 'decimal', value: x.unit_amount, placeholder: 'Amount', 'aria-label': 'Amount' });
-      const gst = el('input', { class: 'input', inputmode: 'decimal', value: x.tax_rate, placeholder: 'GST %', 'aria-label': 'GST %' });
+      const gstOn = feature('gst') || String(x.tax_rate ?? '').trim() !== '';
+      const gst = el('input', { class: 'input', inputmode: 'decimal', value: x.tax_rate, placeholder: 'GST %', 'aria-label': 'GST %', hidden: !gstOn });
       const lineAmt = el('span', { class: 'num rr-x-amount' });
       // on a split invoice: shared by share, or one person pays it in full
       const whoPays = o.payers ? el('select', { class: 'input rr-x-who', 'aria-label': 'Who pays' }, [
@@ -1021,14 +1135,28 @@ export async function openGenerateRent({ leaseId } = {}) {
       bind(desc, 'description'); bind(cat, 'category'); bind(qty, 'quantity'); bind(amt, 'unit_amount'); bind(gst, 'tax_rate');
       if (whoPays) whoPays.addEventListener('change', () => { x.for_tenant = whoPays.value; update(); paintDetail(); });
       recalc();
-      return el('div', { class: 'rr-extra line-row' + (whoPays ? ' has-who' : '') }, [desc, cat, qty, amt, gst, whoPays, lineAmt,
+      return el('div', { class: 'rr-extra line-row' + (whoPays ? ' has-who' : '') + (gstOn ? '' : ' no-gst') }, [desc, cat, qty, amt, gst, whoPays, lineAmt,
         el('button', { class: 'icon-btn danger', type: 'button', title: 'Remove this charge', 'aria-label': 'Remove this charge',
                        onClick: () => { w.extras = w.extras.filter(e => e !== x); update(); paintDetail(); } }, [icon('trash', 15)])]);
     }
 
     update();
     if (w.open) paintDetail();
-    return el('div', { class: 'rr-grid-item' }, [row, detail]);
+    const item = el('div', { class: 'rr-grid-item' }, [row, detail]);
+    if (include) {
+      const sync = () => {
+        const off = run.skip.has(w.key);
+        item.classList.toggle('is-off', off);
+        units.disabled = rate.disabled = toggle.disabled = off;
+        if (off) detail.hidden = true; else detail.hidden = !w.open;
+      };
+      include.addEventListener('change', () => {
+        include.checked ? run.skip.delete(w.key) : run.skip.add(w.key);
+        sync(); onChange();
+      });
+      sync();
+    }
+    return item;
   }
 
   /** How a rent figure is made up, in words. */
@@ -1082,16 +1210,13 @@ export async function openGenerateRent({ leaseId } = {}) {
   }
 
   // ── ③ review ──────────────────────────────────────────────────────────────
-  function drawReview() {
-    const works = chosen().map(({ c, o }) => ({ c, o, w: workFor(c, o), t: totalsOf(workFor(c, o)) }));
-    const total = round2(works.reduce((s, x) => s + x.t.total, 0));
-    // the invoices themselves: a split lease's period is one per person
-    const rows = works.flatMap(x => (x.t.people
-      ? x.t.people.map(p => ({ ...x, who: p.tenant_id, share: p.share, t: p }))
-      : [{ ...x, who: x.c.tenant_id, share: null }]));
-    const byProperty = {};
-    for (const x of works) byProperty[x.c.property_id] = round2((byProperty[x.c.property_id] || 0) + x.t.total);
 
+  /**
+   * What is worth a second look before issuing.
+   * @param works the periods being billed, each with its totals (`t`)
+   * @param rows  the invoices themselves — one per payer on a split lease
+   */
+  function reviewWarnings(works, rows) {
     const warnings = [];
     const pastDue = works.filter(x => x.o.due < run.asOf);
     if (pastDue.length) {
@@ -1109,6 +1234,46 @@ export async function openGenerateRent({ leaseId } = {}) {
     }
     const fees = works.reduce((n, x) => n + x.t.lines.filter(l => l.category === 'Late Fee').length, 0);
     if (fees) warnings.push(`${plural(fees, 'late fee')} will be charged.`);
+    return warnings;
+  }
+
+  /**
+   * Raise the invoices (mode 'issue') or save them as drafts ('draft'), then
+   * show the result. The button is taken up front: an event's currentTarget
+   * is gone by the time the request comes back.
+   */
+  async function send(mode, works, btn, error) {
+    const btns = foot.querySelectorAll('button');
+    btns.forEach(b => { b.disabled = true; });
+    const label = btn.textContent;
+    btn.textContent = mode === 'issue' ? 'Issuing…' : 'Saving…';
+    run.busy = true;
+    error.hidden = true;
+    try {
+      const res = await store.act('generateRent', { mode, invoices: works.map(x => payloadOf(x)) });
+      run.result = res;
+      run.busy = false;
+      saved.clear();
+      draw();
+    } catch (err) {
+      run.busy = false;
+      btns.forEach(b => { b.disabled = false; });
+      btn.textContent = label;
+      error.hidden = false; error.textContent = err.message;
+    }
+  }
+
+  function drawReview() {
+    const works = chosen().map(({ c, o }) => ({ c, o, w: workFor(c, o), t: totalsOf(workFor(c, o)) }));
+    const total = round2(works.reduce((s, x) => s + x.t.total, 0));
+    // the invoices themselves: a split lease's period is one per person
+    const rows = works.flatMap(x => (x.t.people
+      ? x.t.people.map(p => ({ ...x, who: p.tenant_id, share: p.share, t: p }))
+      : [{ ...x, who: x.c.tenant_id, share: null }]));
+    const byProperty = {};
+    for (const x of works) byProperty[x.c.property_id] = round2((byProperty[x.c.property_id] || 0) + x.t.total);
+
+    const warnings = reviewWarnings(works, rows);
 
     body.append(el('div', { class: 'stat-row rr-review-stats' }, [
       el('div', { class: 'stat' }, [el('span', { class: 'stat-label', text: 'Invoices' }), el('strong', { class: 'stat-value', text: String(rows.length) })]),
@@ -1143,26 +1308,7 @@ export async function openGenerateRent({ leaseId } = {}) {
       'The rent is worked out again when you confirm. If a lease was changed or billed by someone else in the meantime, that invoice is skipped and named.' }));
 
     const error = el('p', { class: 'form-error rr-foot-error', hidden: true });
-    const go = (mode) => async (e) => {
-      const btns = foot.querySelectorAll('button');
-      btns.forEach(b => { b.disabled = true; });
-      const label = e.currentTarget.textContent;
-      e.currentTarget.textContent = mode === 'issue' ? 'Issuing…' : 'Saving…';
-      run.busy = true;
-      error.hidden = true;
-      try {
-        const res = await store.act('generateRent', { mode, invoices: works.map(x => payloadOf(x)) });
-        run.result = res;
-        run.busy = false;
-        saved.clear();
-        draw();
-      } catch (err) {
-        run.busy = false;
-        btns.forEach(b => { b.disabled = false; });
-        e.currentTarget.textContent = label;
-        error.hidden = false; error.textContent = err.message;
-      }
-    };
+    const go = (mode) => (e) => send(mode, works, e.currentTarget, error);
     foot.append(
       footSummary([el('strong', { text: plural(rows.length, 'invoice') }), ' · ', el('strong', { text: money(total) }), error]),
       footBtn('Back', () => { run.step = 2; draw(); }),

@@ -5,35 +5,38 @@ import { config } from '../config.js';
 import { openActionForm } from '../components/form.js';
 import { refreshView } from '../router.js';
 import { GSTIN_PATTERN } from '../schema.js';
+import { FEATURES, feature, featured } from '../features.js';
 
+/**
+ * What an administrator sets. `feature` fields show only while that feature is
+ * on; `advanced` ones sit under "Regional and sign-in", since they are set once
+ * if ever. The email reminder settings are not offered: no mail provider is
+ * connected, so they would configure something that sends nothing. Their saved
+ * values are kept for when one is.
+ */
 const SETTING_FIELDS = [
   { key: 'org_name', label: 'Organisation name', type: 'text' },
-  { key: 'currency_symbol', label: 'Currency symbol', type: 'text' },
-  { key: 'currency', label: 'Currency code', type: 'text', help: 'e.g. INR, USD, GBP, AED' },
-  { key: 'locale', label: 'Locale', type: 'text', help: 'e.g. en-IN, en-US — controls number grouping' },
-  { key: 'date_format', label: 'Date format', type: 'select',
-    options: ['dd MMM yyyy', 'dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd', 'd MMMM yyyy'] },
   { key: 'invoice_prefix', label: 'Invoice prefix', type: 'text',
     help: 'Used for new invoice numbers, e.g. INV-00042. Existing numbers are unchanged.' },
-  { key: 'default_grace_days', label: 'Default grace days', type: 'number',
-    help: 'Pre-filled on a new lease' },
-  { key: 'default_late_fee', label: 'Default late fee', type: 'number',
-    help: 'Pre-filled on a new lease. The lease\'s own late fee is what gets charged once its rent is overdue.' },
-  { key: 'reminder_days_before', label: 'Remind this many days before due', type: 'number' },
-  { key: 'reminder_overdue_days', label: 'Remind on these days overdue', type: 'text',
-    help: 'Comma separated, e.g. 1, 7, 14, 30. One email per tenant lists everything they owe.' },
-  { key: 'reminder_enabled', label: 'Scheduled reminders', type: 'select', options: ['true', 'false'],
-    help: 'Email sending is not set up yet, so no reminders go out for now. Share invoices over WhatsApp instead.' },
-  { key: 'gstin', label: 'Your GSTIN', type: 'text',
-    help: 'When set, invoices carrying GST print as tax invoices with CGST/SGST or IGST' },
-  { key: 'sac_code', label: 'SAC code', type: 'text', help: '997212 for renting non-residential property' },
-  { key: 'default_gst_rate', label: 'Default GST % on new invoice lines', type: 'number' },
   { key: 'upi_id', label: 'UPI ID for payments', type: 'text',
-    help: 'e.g. business@okhdfc — shown on invoices and in reminders, with a Pay via UPI link' },
+    help: 'e.g. business@okhdfc — shown on invoices, with a Pay via UPI link' },
   { key: 'whatsapp_country_code', label: 'Country code for WhatsApp', type: 'text',
     help: 'Added to phone numbers stored without one. 91 for India.' },
-  { key: 'lease_expiry_alert_days', label: 'Lease expiry alert window (days)', type: 'number' },
-  { key: 'session_hours', label: 'Session length (hours)', type: 'number' }
+  { key: 'lease_expiry_alert_days', label: 'Warn this many days before a lease ends', type: 'number' },
+  { key: 'default_late_fee', label: 'Default late fee', type: 'number', feature: 'late_fees',
+    help: 'Pre-filled on a new lease. The lease\'s own late fee is what gets charged once its rent is overdue.' },
+  { key: 'default_grace_days', label: 'Default grace days', type: 'number', feature: 'late_fees',
+    help: 'Pre-filled on a new lease' },
+  { key: 'gstin', label: 'Your GSTIN', type: 'text', feature: 'gst',
+    help: 'When set, invoices carrying GST print as tax invoices with CGST/SGST or IGST' },
+  { key: 'sac_code', label: 'SAC code', type: 'text', feature: 'gst', help: '997212 for renting non-residential property' },
+  { key: 'default_gst_rate', label: 'Default GST % on new invoice lines', type: 'number', feature: 'gst' },
+  { key: 'currency_symbol', label: 'Currency symbol', type: 'text', advanced: true },
+  { key: 'currency', label: 'Currency code', type: 'text', advanced: true, help: 'e.g. INR, USD, GBP, AED' },
+  { key: 'locale', label: 'Locale', type: 'text', advanced: true, help: 'e.g. en-IN, en-US — controls number grouping' },
+  { key: 'date_format', label: 'Date format', type: 'select', advanced: true,
+    options: ['dd MMM yyyy', 'dd/MM/yyyy', 'MM/dd/yyyy', 'yyyy-MM-dd', 'd MMMM yyyy'] },
+  { key: 'session_hours', label: 'Stay signed in for (hours)', type: 'number', advanced: true }
 ];
 
 function panel(title, body, { action, count } = {}) {
@@ -51,29 +54,21 @@ export function settingsView() {
   const user = config.user || {};
 
   wrap.append(
-    el('div', { class: 'page-hero' }, [
-      el('div', { class: 'page-hero-copy' }, [
-        el('span', { class: 'eyebrow', text: 'Control center' }),
-        el('h1', { text: 'Settings' }),
-        el('p', { class: 'muted', text: 'Signed in as ' + (user.name || user.phone) + ' · ' + user.role })
-      ]),
-      el('div', { class: 'page-meta' }, [
-        el('span', { class: 'page-pill page-pill-ok' }, ['Workspace ready']),
-        el('span', { class: 'page-pill' }, [user.role || 'User'])
-      ])
-    ]),
     el('div', { class: 'view-head' }, [
       el('div', {}, [
         el('h1', { text: 'Settings' }),
-        el('p', { class: 'muted', text: 'Keep your organisation, billing, and team configuration aligned.' })
+        el('p', { class: 'muted', text: 'Signed in as ' + (user.name || user.phone) + ' · ' + user.role })
       ])
     ])
   );
 
   // ── organisation settings ───────────────────────────────────────────────
+  const admin = store.can('admin');
+  const shownFields = featured(SETTING_FIELDS);
   const controls = {};
   const grid = el('div', { class: 'form-grid' });
-  for (const f of SETTING_FIELDS) {
+  const advancedGrid = el('div', { class: 'form-grid' });
+  for (const f of shownFields) {
     const value = store.settings[f.key] ?? '';
     let control;
     if (f.type === 'select') {
@@ -82,47 +77,78 @@ export function settingsView() {
     } else {
       control = el('input', { class: 'input', type: 'text', inputmode: f.type === 'number' ? 'decimal' : null, value });
     }
-    if (!store.can('admin')) control.setAttribute('disabled', '');
+    if (!admin) control.setAttribute('disabled', '');
     controls[f.key] = control;
-    grid.append(el('div', { class: 'field' }, [
+    (f.advanced ? advancedGrid : grid).append(el('div', { class: 'field' }, [
       el('label', { text: f.label }), control,
       f.help ? el('small', { class: 'help', text: f.help }) : null
     ]));
   }
 
-  wrap.append(panel('Organisation', el('div', {}, [
+  // the optional parts of the app: off means not shown anywhere, never deleted
+  const switches = {};
+  const featureList = el('div', { class: 'feature-list' }, FEATURES.map(f => {
+    const box = el('input', { type: 'checkbox', checked: feature(f.key) || null, disabled: admin ? null : true });
+    switches[f.key] = box;
+    return el('label', { class: 'feature-row' }, [box, el('span', {}, [
+      el('strong', { text: f.label }), el('small', { class: 'muted', text: f.help })
+    ])]);
+  }));
+
+  const saveSetting = (key, value) => api('update', { table: 'Settings', id: key, data: { value } })
+    .catch(err => {
+      // a key is only created when the server says it is missing — a create
+      // after any other failure (a dropped connection, say) appended a second
+      // row for a key that was already there
+      if (!/not found/i.test(err.message)) throw err;
+      return api('create', { table: 'Settings', data: { key, value } });
+    });
+
+  wrap.append(panel('Organisation', el('div', { class: 'stack' }, [
     grid,
-    store.can('admin')
-      ? el('button', {
+    el('details', { class: 'form-more' }, [
+      el('summary', {}, [
+        el('span', { class: 'form-more-title', text: 'Optional features' }),
+        el('small', { class: 'muted', text: 'switch off what you do not use, and it is no longer shown' })
+      ]),
+      featureList
+    ]),
+    el('details', { class: 'form-more' }, [
+      el('summary', {}, [
+        el('span', { class: 'form-more-title', text: 'Regional and sign-in' }),
+        el('small', { class: 'muted', text: 'currency, date format, session length' })
+      ]),
+      advancedGrid
+    ]),
+    admin
+      ? el('div', { class: 'btn-row' }, [el('button', {
           class: 'btn btn-primary',
           onClick: async (e) => {
             e.target.disabled = true;
             try {
-              // Saved side by side rather than one round trip after another,
-              // and a key is only created when the server says it is missing — a
-              // create after any failure (a dropped connection, say) appended a
-              // second row for a key that was already there.
-              const gstin = controls.gstin.value.replace(/\s+/g, '').toUpperCase();
-              if (gstin && !GSTIN_PATTERN.test(gstin)) {
-                throw new Error('Your GSTIN is not valid — 15 characters, starting with the state code.');
+              if (controls.gstin) {
+                const gstin = controls.gstin.value.replace(/\s+/g, '').toUpperCase();
+                if (gstin && !GSTIN_PATTERN.test(gstin)) {
+                  throw new Error('Your GSTIN is not valid — 15 characters, starting with the state code.');
+                }
+                controls.gstin.value = gstin;
               }
-              controls.gstin.value = gstin;
-              const changed = SETTING_FIELDS.filter(f =>
+              // saved side by side rather than one round trip after another
+              const changed = shownFields.filter(f =>
                 String(store.settings[f.key] ?? '') !== String(controls[f.key].value));
-              await Promise.all(changed.map(f => {
-                const v = controls[f.key].value;
-                return api('update', { table: 'Settings', id: f.key, data: { value: v } })
-                  .catch(err => {
-                    if (!/not found/i.test(err.message)) throw err;
-                    return api('create', { table: 'Settings', data: { key: f.key, value: v } });
-                  });
-              }));
+              const flipped = FEATURES.filter(f => switches[f.key].checked !== feature(f.key));
+              await Promise.all([
+                ...changed.map(f => saveSetting(f.key, controls[f.key].value)),
+                ...flipped.map(f => saveSetting('feature_' + f.key, String(switches[f.key].checked)))
+              ]);
               await store.refresh();
               toast('Settings saved', 'ok');
+              // a feature switched on or off changes which settings are offered
+              if (flipped.length) refreshView();
             } catch (err) { toast(err.message, 'danger'); }
             finally { e.target.disabled = false; }
           }
-        }, ['Save settings'])
+        }, ['Save settings'])])
       : el('p', { class: 'muted', text: 'Only administrators can change these.' })
   ])));
 

@@ -1,7 +1,8 @@
 import { el, icon, money, date, badge, daysBetween, today } from '../ui.js';
 import { store } from '../store.js';
 import { navigate } from '../router.js';
-import { barChart, donut, rankedBars } from '../components/charts.js';
+import { rankedBars } from '../components/charts.js';
+import { feature } from '../features.js';
 import { openRenewLease } from './leases.js';
 import { refreshView } from '../router.js';
 import { ref, awaiting } from '../components/detail.js';
@@ -62,7 +63,7 @@ function rentToBill() {
       backlog.length ? `${backlog.length} lease${backlog.length === 1 ? ' has' : 's have'} older months never billed` : null,
       noDay.length ? `${noDay.length} lease${noDay.length === 1 ? ' needs' : 's need'} a rent day or end date before billing` : null,
       shares.length ? `${shares.length} split lease${shares.length === 1 ? ' needs' : 's need'} new shares — a payer moved out` : null,
-      fees ? `${fees} late fee${fees === 1 ? '' : 's'} to decide on overdue invoices` : null
+      fees && feature('late_fees') ? `${fees} late fee${fees === 1 ? '' : 's'} to decide on overdue invoices` : null
     ].filter(Boolean);
     const body = items.length
       ? el('div', { class: 'alert-list' }, items.map(text => el('div', { class: 'alert-item' }, [
@@ -82,99 +83,31 @@ export function dashboardView() {
   const d = store.dashboard;
   const wrap = el('div', { class: 'view' });
 
+  wrap.append(el('div', { class: 'view-head' }, [el('div', {}, [el('h1', { text: 'Dashboard' })])]));
+
   // ── KPI row ─────────────────────────────────────────────────────────────
+  // Five figures, each said once. What needs doing is in the lists below.
   // collected by this day last month, to compare this month with
   const trend = delta(s.collected_this_month, d.prev_collected || 0);
-
-  const priorityAlerts = [];
-  if (s.overdue > 0) {
-    priorityAlerts.push({ label: 'Overdue', value: money(s.overdue, { compact: true }), tone: 'danger', link: 'billing?show=overdue' });
-  }
-  if (s.open_tickets > 0) {
-    priorityAlerts.push({ label: 'Open tickets', value: String(s.open_tickets), tone: 'warn', link: 'maintenance' });
-  }
-  if (s.vacant_units > 0) {
-    priorityAlerts.push({ label: 'Vacant units', value: String(s.vacant_units), tone: 'info', link: 'units' });
-  }
-  const summaryBadges = priorityAlerts.length
-    ? priorityAlerts.map(item => el('span', { class: 'summary-pill ' + item.tone }, [
-        item.label,
-        el('strong', { text: item.value })
-      ]))
-    : [el('span', { class: 'summary-pill ok' }, ['Portfolio stable', el('strong', { text: 'All clear' })])];
-
-  wrap.append(el('div', { class: 'summary-hero' }, [
-    el('div', { class: 'summary-copy' }, [
-      el('span', { class: 'eyebrow', text: 'Operations overview' }),
-      el('h1', { text: 'Portfolio health at a glance' }),
-      el('p', { class: 'muted', text: 'Today’s priorities, rent performance, and property health in one place.' })
-    ]),
-    el('div', { class: 'summary-badges' }, summaryBadges)
-  ]));
-
   wrap.append(el('div', { class: 'kpi-row' }, [
-    kpi({ label: 'Monthly rent roll', value: money(s.monthly_rent_roll, { compact: true }),
-          sub: `${s.active_leases} active lease${s.active_leases === 1 ? '' : 's'}`, to: 'leases' }),
     kpi({ label: 'Collected this month', value: money(s.collected_this_month, { compact: true }),
           chip: trend,
           sub: trend ? 'vs this point last month' : `${money(s.expenses_this_month, { compact: true })} spent`,
           tone: 'ok', to: 'billing?show=month' }),
     kpi({ label: 'Outstanding', value: money(s.outstanding, { compact: true }),
           sub: s.overdue > 0 ? `${money(s.overdue, { compact: true })} overdue` : 'none overdue',
-          tone: s.overdue > 0 ? 'danger' : null, to: 'billing?show=outstanding' }),
+          tone: s.overdue > 0 ? 'danger' : null, to: s.overdue > 0 ? 'billing?show=overdue' : 'billing?show=outstanding' }),
     kpi({ label: 'Occupancy', value: s.occupancy_rate + '%',
           sub: `${s.occupied_units} of ${s.units} units`, to: 'units' }),
-    kpi({ label: 'Open tickets', value: String(s.open_tickets),
-          sub: s.open_tickets ? 'needs attention' : 'all clear',
-          tone: s.open_tickets > 0 ? 'warn' : null, to: 'maintenance' }),
+    kpi({ label: 'Monthly rent roll', value: money(s.monthly_rent_roll, { compact: true }),
+          sub: `${s.active_leases} active lease${s.active_leases === 1 ? '' : 's'}`, to: 'leases' }),
+    // money owed back to tenants: a liability worth seeing beside what is coming in
     kpi({ label: 'Deposits held', value: money(s.deposits_held, { compact: true }),
           sub: 'refundable', to: 'leases' })
   ]));
 
   const rent = rentToBill();
   if (rent) wrap.append(rent);
-
-  const quickActions = [
-    { label: 'Add tenant', path: 'tenants', icon: 'users' },
-    { label: 'Create invoice', path: 'billing', icon: 'receipt' },
-    { label: 'Renew lease', path: 'leases', icon: 'file' },
-    // a payment is taken against an invoice, so start from what is owed
-    { label: 'Record payment', path: 'billing?show=outstanding', icon: 'card' }
-  ];
-
-  const alertList = [];
-  if (s.overdue > 0) alertList.push('Overdue balances need follow-up');
-  if (s.open_tickets > 0) alertList.push('Maintenance work is pending review');
-  if (s.vacant_units > 0) alertList.push('Vacant units need more attention');
-  if (!alertList.length) alertList.push('Nothing urgent this week');
-
-  wrap.append(el('div', { class: 'priority-layout' }, [
-    panel('Priority actions', el('div', { class: 'alert-list' }, alertList.map(item =>
-      el('div', { class: 'alert-item' }, [
-        el('span', { class: 'alert-dot' }),
-        el('span', { text: item })
-      ]))
-    )),
-    panel('Quick actions', el('div', { class: 'action-grid' }, quickActions.map(action =>
-      el('button', {
-        class: 'action-card',
-        onClick: () => navigate(action.path)
-      }, [
-        el('span', { class: 'action-icon', text: action.label[0] }),
-        el('span', { class: 'action-label', text: action.label })
-      ])
-    )))
-  ]));
-
-  // ── charts ──────────────────────────────────────────────────────────────
-  const series = store.labelSeries(d.series);
-  wrap.append(el('div', { class: 'grid-2' }, [
-    panel('Cash flow · last 6 months', barChart(series)),
-    panel('Occupancy', donut([
-      { label: 'Occupied', value: s.occupied_units, color: 'var(--ok)' },
-      { label: 'Vacant', value: s.vacant_units, color: 'var(--muted-2)' }
-    ], { centerLabel: s.occupancy_rate + '%', centerSub: 'occupied' }))
-  ]));
 
   // ── attention lists ─────────────────────────────────────────────────────
   const arrears = d.arrears || [];
@@ -246,14 +179,20 @@ export function dashboardView() {
     panel('Leases expiring', expiringBody, { count: expiring.length || undefined })
   ]));
 
-  wrap.append(el('div', { class: 'grid-2' }, [
-    panel('Maintenance queue', ticketBody, {
-      count: d.open_tickets || undefined,
-      action: el('button', { class: 'btn btn-ghost btn-sm', onClick: () => navigate('maintenance') },
-                 ['All tickets'])
-    }),
-    panel('Documents expiring', docBody, { count: d.expiring_documents || undefined })
-  ]));
+  // tickets and documents only take up room when there is something in them
+  const extra = [
+    feature('maintenance') && openTickets.length
+      ? panel('Maintenance queue', ticketBody, {
+          count: d.open_tickets || undefined,
+          action: el('button', { class: 'btn btn-ghost btn-sm', onClick: () => navigate('maintenance') },
+                     ['All tickets'])
+        })
+      : null,
+    feature('documents') && docs.length
+      ? panel('Documents expiring', docBody, { count: d.expiring_documents || undefined })
+      : null
+  ].filter(Boolean);
+  if (extra.length) wrap.append(el('div', { class: extra.length > 1 ? 'grid-2' : 'stack' }, extra));
 
   const vacant = store.units.filter(u => u.status === 'Vacant');
   if (vacant.length) {

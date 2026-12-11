@@ -79,6 +79,7 @@ assets/
   js/
     app.js               shell, routing, boot sequence
     schema.js            ⭐ every entity definition — drives forms, tables, filters
+    features.js          the optional features (GST, split bills, late fees…) and their switches
     store.js             the small tables (properties, units, tenants, leases) kept in
                          the browser; pages and summaries of the rest from the API
     api.js               the API transport (text/plain POST, no CORS preflight)

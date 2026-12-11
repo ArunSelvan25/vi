@@ -8,6 +8,8 @@
  *   optionsFrom name of a store collection for ref fields
  *   table       show in the list view
  *   form        show in the create/edit form (default true)
+ *   advanced    in the form, kept under "More options" rather than shown up front
+ *   feature     only shown while that optional feature is on (see features.js)
  */
 
 export const STATUS_COLORS = {
@@ -141,7 +143,7 @@ export const entities = {
       { key: 'emergency_name', label: 'Emergency contact', type: 'text' },
       { key: 'emergency_phone', label: 'Emergency phone', type: 'tel' },
       { key: 'status', label: 'Status', type: 'select', table: true, options: ['Active', 'Prospect', 'Past'] },
-      { key: 'gstin', label: 'GSTIN (business tenants)', type: 'text', pattern: 'gstin',
+      { key: 'gstin', label: 'GSTIN (business tenants)', type: 'text', pattern: 'gstin', feature: 'gst',
         help: 'Printed on their tax invoices. Leave blank for individuals.' },
       { key: 'notes', label: 'Notes', type: 'textarea' }
     ]
@@ -162,41 +164,39 @@ export const entities = {
         help: 'A unit can only be on one live lease at a time.' },
       { key: 'tenant_id', label: 'Primary tenant', type: 'ref', optionsFrom: 'tenants', required: true, table: true,
         occupants: true,
-        help: 'The person the rent is billed to. Add anyone else living in the unit under Occupants below.' },
+        help: 'The person the rent is billed to.' },
       { key: 'start_date', label: 'Start date', type: 'date', required: true, table: true },
       { key: 'end_date', label: 'End date', type: 'date', table: true },
       // The backend bills rent_amount × months per period, so this must be the
       // monthly figure: labelled "per period", a quarterly rent typed in here
       // was billed three times over.
       { key: 'rent_amount', label: 'Monthly rent', type: 'money', required: true, table: true,
-        help: 'Enter the rent for one month. Quarterly, half-yearly and yearly leases bill 3×, 6× or 12× this.' },
+        help: 'The rent for one month.' },
       { key: 'deposit_amount', label: 'Security deposit', type: 'money' },
-      { key: 'deposit_status', label: 'Deposit status', type: 'select',
+      { key: 'deposit_status', label: 'Deposit status', type: 'select', advanced: true,
         options: ['Pending', 'Held', 'Partially Refunded', 'Refunded', 'Forfeited', 'Transferred'],
         help: 'Pending until the deposit invoice is paid, then Held. Choose Held for a deposit collected '
             + 'outside the app. At move-out use "Settle deposit", which records deductions and the refund.' },
-      { key: 'frequency', label: 'Billing frequency', type: 'select',
+      { key: 'frequency', label: 'Billing frequency', type: 'select', advanced: true, feature: 'frequency',
         options: ['Monthly', 'Quarterly', 'Half-Yearly', 'Yearly'],
-        help: 'Quarterly, half-yearly and yearly leases are billed 3, 6 or 12 months at a time, due on the rent day of the last month.' },
+        help: 'Quarterly, half-yearly and yearly leases are billed 3, 6 or 12 months at a time, due on the rent day of the last month. '
+            + 'The rent above stays the monthly figure: they bill 3×, 6× or 12× it.' },
       { key: 'rent_day', label: 'Rent day', type: 'select', options: RENT_DAY_OPTIONS, numeric: true, required: true,
         help: 'The day rent is due. Each invoice covers the days since the last rent day: with the 10th, 11 Sep – 10 Oct is due on 10 Oct.' },
-      // billing_day is kept as a column so existing values survive, but stays
-      // off the form: nothing reads it. An input that does nothing is worse than no input.
-      { key: 'billing_day', label: 'Billing day of month', type: 'number', form: false },
-      { key: 'late_fee', label: 'Late fee', type: 'money',
+      { key: 'late_fee', label: 'Late fee', type: 'money', advanced: true, feature: 'late_fees',
         help: 'Offered, never added automatically, once an invoice is past its grace days: you choose whether to charge it '
             + 'when you next generate rent, or from the overdue invoice. Leave blank for none.' },
-      { key: 'grace_days', label: 'Grace days', type: 'number',
+      { key: 'grace_days', label: 'Grace days', type: 'number', advanced: true, feature: 'late_fees',
         help: 'Days after the due date before a late fee can be charged. For an invoice raised after its due date, '
             + 'they count from the day it was issued.' },
       { key: 'escalation_pct', label: 'Annual escalation %', type: 'number',
         help: 'Rent increases by this % on each lease anniversary' },
-      { key: 'gst_rate', label: 'GST on rent %', type: 'number',
+      { key: 'gst_rate', label: 'GST on rent %', type: 'number', advanced: true, feature: 'gst',
         help: 'Usually 18 for commercial property and 0 for a home. Added to every rent invoice and late fee.' },
-      { key: 'status', label: 'Status', type: 'select', table: true,
+      { key: 'status', label: 'Status', type: 'select', table: true, advanced: true,
         options: ['Active', 'Upcoming', 'Expired', 'Terminated'],
         help: 'Set from the dates automatically. Choose Terminated to end a lease early.' },
-      { key: 'notes', label: 'Notes', type: 'textarea' }
+      { key: 'notes', label: 'Notes', type: 'textarea', advanced: true }
     ]
   },
 

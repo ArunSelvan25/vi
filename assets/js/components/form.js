@@ -3,6 +3,7 @@ import { store, REMOTE } from '../store.js';
 import { entities, formFields, GSTIN_PATTERN } from '../schema.js';
 import { occupantEditor } from './occupants.js';
 import { splitSection, askAboutShares } from './split.js';
+import { feature } from '../features.js';
 
 /**
  * A choice among a growing table's rows — a payment's invoice. The browser
@@ -79,7 +80,14 @@ function inputFor(field, value, record) {
 export function openEntityForm(entity, row = null, { overrides = {}, defaults = {}, onSaved } = {}) {
   const def = entities[entity];
   const isEdit = !!row;
-  const fields = formFields(entity);
+  // A field of a feature that is switched off is left out, and so is not sent:
+  // the saved value stays as it is. One that already holds a value on this
+  // record is still shown, so nothing in use is ever hidden from its own form.
+  const inUse = (f) => {
+    const v = row ? row[f.key] : '';
+    return v !== '' && v !== null && v !== undefined && Number(v) !== 0 && v !== 'Monthly';
+  };
+  const fields = formFields(entity).filter(f => !f.feature || feature(f.feature) || inUse(f));
   // organisation defaults pre-fill a new record, so the settings page means
   // something rather than storing numbers nothing reads
   const orgDefaults = (!isEdit && entity === 'leases') ? {
@@ -90,8 +98,23 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
   const values = { ...orgDefaults, ...(isEdit ? {} : defaults), ...(row || {}), ...overrides };
 
   const grid = el('div', { class: 'form-grid' });
+  // the fields most records never change sit under "More options"
+  const moreGrid = el('div', { class: 'form-grid' });
+  const advanced = fields.filter(f => f.advanced);
+  const more = advanced.length ? el('details', { class: 'form-more' }, [
+    el('summary', {}, [
+      el('span', { class: 'form-more-title', text: 'More options' }),
+      el('small', { class: 'muted', text: advanced.map(f => f.label.toLowerCase()).join(', ') })
+    ]),
+    moreGrid
+  ]) : null;
   const controls = {};
   const wrappers = {};
+  /** Bring a field into view before pointing at it: open "More options" if it lives there. */
+  const reveal = (key) => {
+    if (more && advanced.some(f => f.key === key)) more.open = true;
+    controls[key]?.focus();
+  };
 
   for (const field of fields) {
     const control = inputFor(field, values[field.key], values);
@@ -99,7 +122,7 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
     const locked = !isEdit && Object.prototype.hasOwnProperty.call(overrides, field.key);
     if (locked) control.setAttribute('disabled', '');
 
-    grid.append(wrappers[field.key] = el('div', { class: 'field' + (field.type === 'textarea' ? ' field-wide' : '') }, [
+    (field.advanced ? moreGrid : grid).append(wrappers[field.key] = el('div', { class: 'field' + (field.type === 'textarea' ? ' field-wide' : '') }, [
       el('label', { for: 'f_' + field.key }, [
         field.label,
         field.required ? el('span', { class: 'req', text: ' *' }) : null
@@ -129,11 +152,11 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
 
   // A lease lists everyone else living in the unit right under its primary
   // tenant, and saves them in the same request as the lease itself.
-  let occupants = null, split = null;
+  let occupants = null, split = null, syncOccCount = null;
   if (entity === 'leases' && controls['tenant_id']) {
     const primarySelect = controls['tenant_id'];
     occupants = occupantEditor({
-      onChange: () => split?.refresh(),
+      onChange: () => { split?.refresh(); syncOccCount?.(); },
       occupants: isEdit ? store.occupantsOf(row) : [],
       primary: () => primarySelect.value,
       // the term as saved; the server checks move dates against the term being saved
@@ -145,26 +168,39 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
       } })
     });
     primarySelect.addEventListener('change', () => occupants.syncPrimary());
-    const occField = el('div', { class: 'field field-wide occ-field' }, [
-      el('div', { class: 'occ-field-head' }, [
-        el('span', { class: 'occ-field-title', text: 'Occupants' }),
-        el('small', { class: 'help', text: 'Everyone else living in the unit. Only the primary tenant is billed, unless the bills are split below.' })
+    // Everyone else on the lease, and who pays what, are opened when wanted:
+    // most leases have one tenant who pays it all.
+    const existing = isEdit ? store.occupantsOf(row) : [];
+    const occCount = el('span', { class: 'panel-count', hidden: !existing.length, text: String(existing.length) });
+    const occField = el('details', { class: 'field field-wide form-more occ-field', open: existing.length ? true : null }, [
+      el('summary', {}, [
+        el('span', { class: 'form-more-title' }, ['Other people living here', occCount]),
+        el('small', { class: 'muted', text: 'co-tenants and occupants' })
       ]),
+      el('small', { class: 'help', text: 'Everyone else living in the unit. Only the primary tenant is billed' +
+        (feature('split_bills') ? ', unless the bills are split below.' : '.') }),
       occupants.el
     ]);
     wrappers['tenant_id'].after(occField);
+    syncOccCount = () => {
+      const n = occupants.value().length;
+      occCount.hidden = !n;
+      occCount.textContent = String(n);
+    };
 
     // who pays what share, when the bills are split between the tenants
-    split = splitSection({
-      lease: isEdit ? row : null,
-      primary: () => primarySelect.value,
-      occupants: () => occupants.value(),
-      startDate: () => controls['start_date']?.value || '',
-      rent: () => Number(controls['rent_amount']?.value || 0)
-    });
-    primarySelect.addEventListener('change', () => split.refresh());
-    controls['rent_amount']?.addEventListener('input', () => split.refresh());
-    occField.after(split.el);
+    if (feature('split_bills') || (isEdit && row.split_bills === true)) {
+      split = splitSection({
+        lease: isEdit ? row : null,
+        primary: () => primarySelect.value,
+        occupants: () => occupants.value(),
+        startDate: () => controls['start_date']?.value || '',
+        rent: () => Number(controls['rent_amount']?.value || 0)
+      });
+      primarySelect.addEventListener('change', () => split.refresh());
+      controls['rent_amount']?.addEventListener('input', () => split.refresh());
+      occField.append(split.el);
+    }
   }
 
   // Picking a unit fills rent/deposit from the unit record.
@@ -191,7 +227,7 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
   syncShown();
 
   const error = el('p', { class: 'form-error', hidden: true });
-  const formEl = el('form', { class: 'entity-form', onSubmit: (e) => e.preventDefault() }, [error, grid]);
+  const formEl = el('form', { class: 'entity-form', onSubmit: (e) => e.preventDefault() }, [error, grid, more]);
 
   const dialog = modal({
     title: (isEdit ? 'Edit ' : 'New ') + def.singular + (isEdit ? ' · ' + row.id : ''),
@@ -216,7 +252,7 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
           if (missing.length) {
             error.hidden = false;
             error.textContent = 'Required: ' + missing.map(f => f.label).join(', ');
-            controls[missing[0].key].focus();
+            reveal(missing[0].key);
             return;
           }
           if (data.start_date && data.end_date && data.end_date < data.start_date) {
@@ -226,6 +262,8 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
           }
           const occupantProblem = (occupants && occupants.validate()) || (split && split.problem());
           if (occupantProblem) {
+            const occBox = formEl.querySelector('.occ-field');
+            if (occBox) occBox.open = true;
             error.hidden = false;
             error.textContent = occupantProblem;
             return;
@@ -235,7 +273,7 @@ export function openEntityForm(entity, row = null, { overrides = {}, defaults = 
           if (badGstin) {
             error.hidden = false;
             error.textContent = `${badGstin.label}: that is not a valid GSTIN (15 characters, starting with the state code).`;
-            controls[badGstin.key].focus();
+            reveal(badGstin.key);
             return;
           }
 

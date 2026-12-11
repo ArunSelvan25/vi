@@ -17,31 +17,21 @@ import { setupView, loginView } from './views/onboarding.js';
 import { registerServiceWorker } from './pwa.js';
 
 /**
- * Grouped so twelve destinations read as four short lists rather than one long
- * one. Group titles double as a mental model of the domain.
+ * Eight destinations, one flat list. Lists that belong together share an
+ * entry and are linked from one another (crud.js listTabs): units and
+ * documents with Properties, maintenance with Expenses, invoices and payments
+ * in Billing. Every list and record keeps its own address, and lights up the
+ * entry it lives under.
  */
 const NAV = [
   { group: null, items: [
-    { path: 'dashboard', label: 'Dashboard', icon: 'dashboard' }
-  ]},
-  { group: 'Portfolio', items: [
-    { path: 'properties', label: 'Properties', icon: 'building' },
-    { path: 'units', label: 'Units', icon: 'grid' }
-  ]},
-  { group: 'Leasing', items: [
+    { path: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+    { path: 'properties', label: 'Properties', icon: 'building', also: ['units', 'documents'] },
     { path: 'tenants', label: 'Tenants', icon: 'users' },
-    { path: 'leases', label: 'Leases', icon: 'file' }
-  ]},
-  { group: 'Money', items: [
-    // invoices and the payments against them live together; their record
-    // pages keep their own addresses, so they light this item up too
+    { path: 'leases', label: 'Leases', icon: 'file' },
     { path: 'billing', label: 'Billing', icon: 'receipt', also: ['invoices', 'payments'] },
-    { path: 'expenses', label: 'Expenses', icon: 'wallet' },
-    { path: 'reports', label: 'Reports', icon: 'chart' }
-  ]},
-  { group: 'Operations', items: [
-    { path: 'maintenance', label: 'Maintenance', icon: 'wrench' },
-    { path: 'documents', label: 'Documents', icon: 'folder' },
+    { path: 'expenses', label: 'Expenses', icon: 'wallet', also: ['maintenance'] },
+    { path: 'reports', label: 'Reports', icon: 'chart' },
     { path: 'settings', label: 'Settings', icon: 'settings' }
   ]}
 ];

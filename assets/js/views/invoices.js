@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { ITEM_CATEGORIES } from '../schema.js';
 import { openActionForm } from '../components/form.js';
 import { refreshView, navigate } from '../router.js';
+import { feature } from '../features.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -37,6 +38,8 @@ function invoiceForm(invoice, existing, { onSaved, defaults } = {}) {
   const defaultRate = Number(store.settings.default_gst_rate || 0);
   // an invoice from before line rates keeps its flat, typed tax
   const legacyTax = isEdit && Number(invoice.tax) > 0 && !existing.some(i => Number(i.tax_rate) > 0);
+  // with GST switched off the rate column is left out — unless this invoice already carries tax
+  const showGst = feature('gst') || legacyTax || existing.some(i => Number(i.tax_rate) > 0);
 
   const error = el('p', { class: 'form-error', hidden: true });
   const rowsHost = el('div', { class: 'line-rows' });
@@ -113,10 +116,11 @@ function invoiceForm(invoice, existing, { onSaved, defaults } = {}) {
                                value: item.unit_amount ?? '' });
     const gst = el('input', { class: 'input line-gst', type: 'text', inputmode: 'decimal', step: '0.01', min: '0', max: '100',
                               title: 'GST %', placeholder: 'GST %',
-                              value: item.tax_rate !== undefined && item.tax_rate !== '' ? item.tax_rate : (item.id ? '' : (defaultRate || '')) });
+                              hidden: !showGst,
+                              value: item.tax_rate !== undefined && item.tax_rate !== '' ? item.tax_rate : (item.id || !showGst ? '' : (defaultRate || '')) });
     const amount = el('span', { class: 'line-amount num' });
 
-    const row = el('div', { class: 'line-row', dataset: { id: item.id || '' } }, [
+    const row = el('div', { class: 'line-row' + (showGst ? '' : ' no-gst'), dataset: { id: item.id || '' } }, [
       desc, cat, qty, unit, gst, amount,
       el('button', {
         class: 'icon-btn danger', type: 'button', title: 'Remove this line',
@@ -153,9 +157,9 @@ function invoiceForm(invoice, existing, { onSaved, defaults } = {}) {
     ]),
 
     el('div', { class: 'line-editor' }, [
-      el('div', { class: 'line-head' }, [
+      el('div', { class: 'line-head' + (showGst ? '' : ' no-gst') }, [
         el('span', { text: 'Description' }), el('span', { text: 'Category' }),
-        el('span', { text: 'Qty' }), el('span', { text: 'Unit amount' }), el('span', { text: 'GST %' }),
+        el('span', { text: 'Qty' }), el('span', { text: 'Unit amount' }), showGst ? el('span', { text: 'GST %' }) : null,
         el('span', { class: 'num', text: 'Amount' }), el('span')
       ]),
       rowsHost,
@@ -165,7 +169,7 @@ function invoiceForm(invoice, existing, { onSaved, defaults } = {}) {
 
     el('div', { class: 'line-totals' }, [
       el('div', { class: 'kv' }, [el('span', { text: 'Subtotal' }), subtotalEl]),
-      el('div', { class: 'kv' }, [el('span', { text: legacyTax ? 'Tax' : 'GST' }), legacyTax ? flatTaxInput : taxEl]),
+      showGst ? el('div', { class: 'kv' }, [el('span', { text: legacyTax ? 'Tax' : 'GST' }), legacyTax ? flatTaxInput : taxEl]) : null,
       el('div', { class: 'kv kv-strong' }, [el('span', { text: 'Total' }), totalEl])
     ]),
 

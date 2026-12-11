@@ -183,14 +183,15 @@
 
 ## Dashboard
 
-- Six live KPIs: monthly rent roll (with escalation), collected this month
-  (compared with the same point last month), outstanding (with overdue split
-  out), occupancy rate, open tickets, deposits held.
-- 6-month cash-flow chart, income against expenses.
-- Occupancy donut.
-- Rent arrears ranked by size, with the oldest debt flagged.
-- Leases expiring, maintenance queue, documents expiring, vacant units.
-- Every card is clickable through to the underlying records.
+- Five figures, each said once: collected this month (compared with the same
+  point last month), outstanding (with overdue split out), occupancy, the
+  monthly rent roll (with escalation), and deposits held.
+- Rent to bill, rent arrears ranked by size with the oldest debt flagged, and
+  leases expiring.
+- The maintenance queue, documents expiring and vacant units appear only when
+  there is something in them.
+- Every card is clickable through to the underlying records. The cash-flow
+  chart is on Reports.
 
 ## Search
 
@@ -228,6 +229,24 @@
   yield is annualised, so a nine-month range is not read as a full year.
 - **Owner statements** — for each owner, per-property income, expenses, net,
   arrears and deposits held for the range, printable or as CSV.
+
+## Kept simple
+
+- **Eight menu entries.** Units and Documents are reached from Properties,
+  Maintenance from Expenses, invoices and payments from Billing — as links
+  across the top of each list. Every list and record keeps its own address.
+- **Optional features** (Settings → Optional features): GST, split bills,
+  late fees, quarterly / half-yearly / yearly billing, maintenance tickets and
+  documents. Switched off, a feature's fields, columns, tabs and panels are
+  not shown. Nothing is deleted and no rule changes — a record that already
+  uses a feature still shows it in its own form. Until a switch is set, it is
+  worked out from the data: on where the feature is in use, off where it never
+  has been (tickets and documents start on).
+- **Forms show the everyday fields first.** A lease asks for property, unit,
+  tenant, dates, rent, deposit, rent day and escalation; the rest is under *More options*,
+  and the other people living there under their own heading.
+- **A lease page says each thing once** — term, rent and deposit together,
+  actions in the header.
 
 ## Platform
 

@@ -83,6 +83,21 @@ Suggested routine: run Generate rent on the 1st of each month.
   lease was edited or billed by someone else in the meantime, that invoice is
   **skipped and named** on the result screen; the rest are created.
 
+## An ordinary month: one screen
+
+When every lease simply has this month's rent ready and there is nothing to
+decide, Generate rent opens on one screen: the invoices, a column for
+electricity units, *Add a charge to every invoice*, and **Issue** (asked once,
+with the total) or **Save as drafts**. Each invoice has a tick: untick one to
+leave that lease out of this run and bill it later. *All options* leads to the
+three steps below at any time.
+
+It opens on the three steps instead whenever something needs a decision: a
+month never billed, a first part month, a late fee to decide, split shares, a
+final bill, a rent invoice with no period, or a lease that cannot be billed
+yet. The amounts and rules are the same either way — the server works every
+figure out again when the invoices are raised.
+
 ## The three steps
 
 1. **Select leases** — every lease with its status: *Ready*, *Backlog*,

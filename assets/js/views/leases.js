@@ -3,6 +3,7 @@ import { store } from '../store.js';
 import { crudView } from './crud.js';
 import { refreshView, navigate } from '../router.js';
 import { RENT_DAY_OPTIONS } from '../schema.js';
+import { feature } from '../features.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -235,7 +236,7 @@ export function openRenewLease(lease, { onDone } = {}) {
 export function leasesView(ctx = {}) {
   return crudView('leases', {
     searchText: ctx.query?.q,
-    filterKeys: ['status', 'frequency'],
+    filterKeys: feature('frequency') ? ['status', 'frequency'] : ['status'],
     onRowClick: (row) => navigate('leases/' + encodeURIComponent(row.id)),
     extraActions: [
       {

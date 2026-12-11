@@ -3,6 +3,27 @@ import { store, REMOTE } from '../store.js';
 import { entities, tableFields, fieldByKey } from '../schema.js';
 import { dataTable } from '../components/table.js';
 import { openEntityForm } from '../components/form.js';
+import { feature } from '../features.js';
+
+/**
+ * Lists that share one menu entry, as links between them: units and documents
+ * sit with Properties, maintenance with Expenses. Each keeps its own address.
+ */
+export const LIST_GROUPS = {
+  properties: [{ path: 'properties', label: 'Properties' }, { path: 'units', label: 'Units' },
+               { path: 'documents', label: 'Documents', feature: 'documents' }],
+  expenses: [{ path: 'expenses', label: 'Expenses' }, { path: 'maintenance', label: 'Maintenance', feature: 'maintenance' }]
+};
+
+/** The links for the group a list belongs to, or null when it stands alone. */
+export function listTabs(current) {
+  const group = Object.values(LIST_GROUPS).find(g => g.some(x => x.path === current));
+  if (!group) return null;
+  const shown = group.filter(x => x.path === current || !x.feature || feature(x.feature));
+  if (shown.length < 2) return null;
+  return el('nav', { class: 'list-tabs', 'aria-label': 'Related lists' }, shown.map(x =>
+    el('a', { class: 'list-tab', href: '#/' + x.path, 'aria-current': x.path === current ? 'page' : null, text: x.label })));
+}
 
 /** "status" → "statuses", "category" → "categories", "type" → "types". */
 function pluralise(word) {
@@ -63,28 +84,17 @@ export function crudView(entity, {
   function rerender() {
     wrap.textContent = '';
     const recordCount = remote ? null : store[entity].length;
-    const pill = el('span', { class: 'page-pill' }, [countText(recordCount)]);
-    const sub = el('p', { class: 'muted', text: recordCount === null ? '' : `${countText(recordCount)} in this workspace` });
+    const sub = el('p', { class: 'muted', text: countText(recordCount) });
     // shown once the first page (unfiltered) says how many there are
     const onTotal = (total, narrowed) => {
       if (narrowed) return;
-      pill.textContent = countText(total);
-      sub.textContent = `${countText(total)} in this workspace`;
+      sub.textContent = countText(total);
     };
-    const quickMeta = [
-      pill,
-      store.can('manager') ? el('span', { class: 'page-pill page-pill-ok' }, ['Ready to update']) : null
-    ];
 
+    // append() would write a missing node out as the word "null"
+    const related = listTabs(entity);
+    if (related) wrap.append(related);
     wrap.append(
-      el('div', { class: 'page-hero' }, [
-        el('div', { class: 'page-hero-copy' }, [
-          el('span', { class: 'eyebrow', text: def.title }),
-          el('h1', { text: def.title }),
-          el('p', { class: 'muted', text: `Manage your ${def.title.toLowerCase()} and keep day-to-day operations moving.` })
-        ]),
-        el('div', { class: 'page-meta', }, quickMeta)
-      ]),
       el('div', { class: 'view-head' }, [
         el('div', {}, [
           el('h1', { text: def.title }),

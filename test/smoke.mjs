@@ -143,16 +143,23 @@ await step('KPIs show real numbers', async () => {
     label: n.querySelector('.kpi-label').textContent,
     value: n.querySelector('.kpi-value').textContent
   })));
-  if (kpis.length !== 6) throw new Error('expected 6 KPIs, got ' + kpis.length);
+  // five figures, each said once: no hero banner, no "priority" panel repeating them
+  if (kpis.length !== 5) throw new Error('expected 5 KPIs, got ' + kpis.length);
+  if (!kpis.some(k => /Deposits held/.test(k.label))) throw new Error('deposits held is not on the dashboard');
+  const text = await page.$eval('#main .view', e => e.textContent);
+  if (/Priority actions|Quick actions|at a glance/.test(text)) throw new Error('the dashboard still repeats itself');
   const rentRoll = kpis.find(k => /rent roll/i.test(k.label));
   if (!/103|1\.0L/.test(rentRoll.value)) throw new Error('rent roll looked wrong: ' + rentRoll.value);
   console.log('    ' + kpis.map(k => k.label + '=' + k.value).join(' | '));
 });
-await step('charts render as SVG', async () => {
+await step('charts render as SVG — on Reports, not the dashboard', async () => {
+  if (await page.$('#main .chart')) throw new Error('the dashboard still draws a chart');
+  await go('reports', 'Reports');
+  await page.waitForSelector('.chart rect', { timeout: 8000 });
   const bars = await page.$$eval('.chart rect', n => n.length);
-  const donut = await page.$$eval('.donut circle', n => n.length);
   if (bars < 2) throw new Error('no bars drawn');
-  if (donut < 2) throw new Error('no donut segments');
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await page.waitForSelector('.kpi-row', { timeout: 5000 });
 });
 await step('cash-flow months align with their data (timezone regression)', async () => {
   // A toISOString()-based month key shifts every bucket back one month in +offset zones.
@@ -204,6 +211,97 @@ await step('no stray mobile menu button on desktop', async () => {
 await step('arrears + expiring lists populate', async () => {
   const text = await page.$eval('.view', e => e.textContent);
   if (!/Anita Rao|Karthik Menon/.test(text)) throw new Error('no tenant appears in attention lists');
+});
+
+console.log('\n— optional features —');
+/** Switch an optional feature on or off, as Settings does. */
+const setFeature = (key, on) => page.evaluate(async (k, v) => {
+  const post = async (action, payload) => {
+    const res = await fetch('/api', { method: 'POST', body: JSON.stringify({ action, token: localStorage.getItem('vipm.token'), payload }) });
+    return res.json();
+  };
+  const upd = await post('update', { table: 'Settings', id: 'feature_' + k, data: { value: String(v) } });
+  if (!upd.ok) {
+    const made = await post('create', { table: 'Settings', data: { key: 'feature_' + k, value: String(v) } });
+    if (!made.ok) throw new Error(made.error);
+  }
+  const { store } = await import('/assets/js/store.js');
+  await store.refresh();
+}, key, on);
+
+await step('a feature nobody uses is not shown: the sample portfolio has no GST, split bills or quarterly leases', async () => {
+  const state = await page.evaluate(async () => {
+    const { feature } = await import('/assets/js/features.js');
+    return Object.fromEntries(['gst', 'split_bills', 'late_fees', 'frequency', 'maintenance', 'documents'].map(k => [k, feature(k)]));
+  });
+  const want = { gst: false, split_bills: false, late_fees: true, frequency: false, maintenance: true, documents: true };
+  if (JSON.stringify(state) !== JSON.stringify(want)) throw new Error('worked out as ' + JSON.stringify(state));
+  await go('leases', 'Leases');
+  await page.evaluate(() => [...document.querySelectorAll('.head-actions .btn-primary')].pop().click());
+  await page.waitForSelector('#f_rent_day', { timeout: 5000 });
+  const form = await page.evaluate(() => ({
+    gst: !!document.querySelector('#f_gst_rate'), frequency: !!document.querySelector('#f_frequency'),
+    split: !!document.querySelector('.modal .split-field'), lateFee: !!document.querySelector('#f_late_fee'),
+    // the everyday fields are up front; the rest wait under "More options"
+    upFront: [...document.querySelectorAll('.entity-form > .form-grid > .field > label')].map(l => l.getAttribute('for')),
+    moreOpen: document.querySelector('.entity-form > .form-more').open,
+    lateFeeInMore: !!document.querySelector('.entity-form > .form-more #f_late_fee'),
+    peopleOpen: document.querySelector('.occ-field').open
+  }));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 5000 });
+  if (form.gst || form.frequency || form.split) throw new Error('a switched-off feature is in the lease form: ' + JSON.stringify(form));
+  if (!form.lateFee || !form.lateFeeInMore || form.moreOpen) throw new Error('More options: ' + JSON.stringify(form));
+  if (form.peopleOpen) throw new Error('the occupants are open on a new lease');
+  // escalation is up front too: left off a new lease, the rent would never go up
+  const want8 = 'f_property_id,f_unit_id,f_tenant_id,f_start_date,f_end_date,f_rent_amount,f_deposit_amount,f_rent_day,f_escalation_pct';
+  if (form.upFront.join() !== want8) throw new Error('up front: ' + form.upFront.join());
+});
+
+await step('a required field under More options is opened and pointed at, not hidden behind it', async () => {
+  // nothing required lives there today, so check the mechanism on the form itself
+  await page.evaluate(() => [...document.querySelectorAll('.head-actions .btn-primary')].pop().click());
+  await page.waitForSelector('#f_rent_day', { timeout: 5000 });
+  await page.evaluate(() => [...document.querySelectorAll('.modal-foot .btn')].find(b => /Create lease/.test(b.textContent)).click());
+  const err = await page.$eval('.modal .form-error', e => (e.hidden ? '' : e.textContent));
+  if (!/Required: Property/.test(err)) throw new Error('error reads: ' + err);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 5000 });
+});
+
+await step('the menu is eight entries; units, documents and maintenance are reached from the list they belong with', async () => {
+  const nav = await page.$$eval('.nav-item', a => a.map(x => x.textContent.trim()));
+  if (nav.join() !== 'Dashboard,Properties,Tenants,Leases,Billing,Expenses,Reports,Settings') throw new Error('sidebar: ' + nav.join());
+  await go('properties', 'Properties');
+  const tabs = await page.$$eval('.list-tabs .list-tab', a => a.map(x => x.textContent + (x.getAttribute('aria-current') ? '*' : '')));
+  if (tabs.join() !== 'Properties*,Units,Documents') throw new Error('tabs: ' + tabs.join());
+  await page.evaluate(() => [...document.querySelectorAll('.list-tab')].find(a => a.textContent === 'Units').click());
+  await page.waitForFunction(() => location.hash === '#/units' && /Units/.test(document.querySelector('#main .view h1')?.textContent || ''), { timeout: 5000 });
+  const active = await page.$eval('.nav-item.active', e => e.textContent.trim());
+  if (active !== 'Properties') throw new Error('on Units the sidebar highlights ' + active);
+  await go('maintenance', 'Maintenance');
+  const active2 = await page.$eval('.nav-item.active', e => e.textContent.trim());
+  if (active2 !== 'Expenses') throw new Error('on Maintenance the sidebar highlights ' + active2);
+  if (await page.$eval('#main', e => /null/.test(e.querySelector('.view').firstChild?.textContent || ''))) throw new Error('a stray "null" at the top of the list');
+});
+
+await step('switching a feature off hides it everywhere, and on again brings it back', async () => {
+  await setFeature('maintenance', false);
+  await go('expenses', 'Expenses');
+  if (await page.$('.list-tabs')) throw new Error('Expenses still links to Maintenance');
+  await page.evaluate(() => { location.hash = '#/properties/PRP-00001'; });
+  await page.waitForSelector('.tabs .tab', { timeout: 8000 });
+  const off = await page.$$eval('.tabs .tab', t => t.map(x => x.textContent));
+  if (off.some(t => /Maintenance/.test(t))) throw new Error('tabs: ' + off.join());
+  await setFeature('maintenance', true);
+  // the rest of this suite exercises the optional features, so they are on from here
+  for (const key of ['gst', 'frequency', 'split_bills']) await setFeature(key, true);
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await page.waitForSelector('.kpi-row', { timeout: 5000 });
+  await page.evaluate(() => { location.hash = '#/properties/PRP-00001'; });
+  await page.waitForSelector('.tabs .tab', { timeout: 8000 });
+  const on = await page.$$eval('.tabs .tab', t => t.map(x => x.textContent));
+  if (!on.some(t => /Maintenance/.test(t))) throw new Error('tabs: ' + on.join());
 });
 
 console.log('\n— navigation across every view —');
@@ -768,6 +866,123 @@ await step('Generate rent: this month ticked, EB units typed, saved as drafts, t
     return (await r.json()).data.leases.find(l => l.lease_id === 'LSE-00001');
   });
   if (res.periods.some(p => p.kind === 'current')) throw new Error('this month is still offered after issuing');
+});
+
+await step('Generate rent, an ordinary month: one screen, electricity typed, confirmed once, issued', async () => {
+  // The sample portfolio has months never billed, which rightly open the three
+  // steps. An ordinary month is shown to the screen here: what the server
+  // offers is stood in for, and what the screen sends back is read.
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.__rentSent = null;
+    const period = { kind: 'current', start: '2026-11-11', end: '2026-12-10', due: '2026-12-10', amount: 28000, cycles: 1,
+                     lines: [{ text: 'Rent · 11 Nov – 10 Dec', start: '2026-11-11', end: '2026-12-10', amount: 28000, rent: 28000 }] };
+    const lease = (id, tenant, unit, extra) => ({ lease_id: id, tenant_id: tenant, unit_id: unit, property_id: 'PRP-00001',
+      state: 'ready', ended: false, frequency: 'Monthly', rent_day: 10, gst_rate: 0, late_fee: 0, grace_days: 0, last_eb_rate: 8,
+      late_fees: [], unperioded: [], offline: [], periods: [period], joined: null, next: null, last_billed: null, ...extra });
+    window.__rentOffer = [lease('LSE-00001', 'TNT-00001', 'UNT-00001'),
+                          lease('LSE-00002', 'TNT-00002', 'UNT-00003', { state: 'billed', periods: [] })];
+    const answer = (data) => new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    window.fetch = async (url, init) => {
+      let req = null;
+      try { req = JSON.parse(init && init.body); } catch (e) { /* not one of ours */ }
+      if (req && req.action === 'rentCandidates') return answer({ as_of: '2026-12-01', leases: window.__rentOffer });
+      if (req && req.action === 'generateRent') {
+        window.__rentSent = req.payload;
+        return answer({ mode: req.payload.mode, total: 28400, skipped: [], fees_dropped: [],
+          created: [{ id: 'INV-09999', tenant_id: 'TNT-00001', unit_id: 'UNT-00001', period_start: '2026-11-11',
+                      period_end: '2026-12-10', status: 'Unpaid', total: 28400 }] });
+      }
+      return real(url, init);
+    };
+    window.__restoreFetch = () => { window.fetch = real; };
+  });
+  try {
+    const open = () => page.evaluate(async () => { (await import('/assets/js/views/rentrun.js')).openGenerateRent(); });
+    const shut = async () => {
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.rr-modal'), { timeout: 5000 });
+    };
+    await open();
+    await page.waitForSelector('.rr-eb-units', { timeout: 8000 });
+    const first = await page.evaluate(() => ({
+      steps: !document.querySelector('.rr-steps').hidden, select: !!document.querySelector('.rr-lease'),
+      rows: document.querySelectorAll('.rr-grid-row').length, rate: document.querySelector('.rr-eb-rate').value,
+      foot: [...document.querySelectorAll('.rr-foot button')].map(b => b.textContent)
+    }));
+    if (first.steps || first.select) throw new Error('an ordinary month opened on the steps: ' + JSON.stringify(first));
+    if (first.rows !== 1 || first.rate !== '8') throw new Error('grid: ' + JSON.stringify(first));
+    if (first.foot.join() !== 'Cancel,Save as drafts,Issue 1 invoice') throw new Error('buttons: ' + first.foot.join());
+    // a lease can be left out without leaving the screen; with none ticked there is nothing to issue
+    await page.click('.rr-pick input');
+    const off = await page.evaluate(() => ({
+      dimmed: document.querySelector('.rr-grid-item').classList.contains('is-off'),
+      units: document.querySelector('.rr-eb-units').disabled,
+      summary: document.querySelector('.rr-foot-summary').textContent,
+      buttons: [...document.querySelectorAll('.rr-foot button')].filter(b => /Issue|drafts/.test(b.textContent)).map(b => b.textContent + ':' + b.disabled)
+    }));
+    if (!off.dimmed || !off.units || !/^0 invoices/.test(off.summary) || off.buttons.join() !== 'Save as drafts:true,Issue 0 invoices:true') {
+      throw new Error('unticked: ' + JSON.stringify(off));
+    }
+    await page.click('.rr-pick input');
+    const on = await page.$$eval('.rr-foot button', b => b.filter(x => /^Issue/.test(x.textContent)).map(x => x.textContent + ':' + x.disabled).join());
+    if (on !== 'Issue 1 invoice:false') throw new Error('ticked again: ' + on);
+    // nothing typed, so closing asks nothing
+    await shut();
+
+    await open();
+    await page.waitForSelector('.rr-eb-units', { timeout: 8000 });
+    await page.type('.rr-eb-units', '50');
+    await page.evaluate(() => [...document.querySelectorAll('.rr-foot button')].find(b => /^Issue/.test(b.textContent)).click());
+    // asked once, with the total; nothing is sent until it is answered
+    await page.waitForFunction(() => /Issue 1 invoice\?/.test([...document.querySelectorAll('.modal h2')].pop()?.textContent || ''), { timeout: 5000 });
+    const asked = await page.evaluate(() => ({ text: [...document.querySelectorAll('.modal')].pop().textContent, sent: window.__rentSent }));
+    if (asked.sent) throw new Error('sent before the confirmation was answered');
+    if (!/28,400/.test(asked.text) || !/voided/.test(asked.text)) throw new Error('confirmation reads: ' + asked.text);
+    await page.evaluate(() => [...[...document.querySelectorAll('.modal')].pop().querySelectorAll('.modal-foot button')]
+      .find(b => /^Issue/.test(b.textContent)).click());
+    await page.waitForSelector('.rr-result-head', { timeout: 8000 });
+    const head = await page.$eval('.rr-result-head h3', e => e.textContent);
+    if (!/1 invoice issued/.test(head)) throw new Error('result: ' + head);
+    const sent = await page.evaluate(() => window.__rentSent);
+    const inv = sent.invoices[0];
+    if (sent.mode !== 'issue' || sent.invoices.length !== 1 || inv.lease_id !== 'LSE-00001' || inv.rent !== 28000 ||
+        inv.period_start !== '2026-11-11' || inv.adjust !== null || inv.late_fees.length) throw new Error('sent ' + JSON.stringify(sent));
+    const eb = inv.extras[0];
+    if (inv.extras.length !== 1 || eb.category !== 'Electricity' || eb.quantity !== 50 || eb.unit_amount !== 8) throw new Error('extras ' + JSON.stringify(inv.extras));
+    await page.evaluate(() => [...document.querySelectorAll('.rr-foot button')].find(b => /Done/.test(b.textContent)).click());
+    await page.waitForFunction(() => !document.querySelector('.rr-modal'), { timeout: 5000 });
+
+    // "All options" leads to the steps
+    await open();
+    await page.waitForSelector('.rr-quick-note', { timeout: 8000 });
+    await page.evaluate(() => document.querySelector('.rr-quick-note button').click());
+    await page.waitForSelector('.rr-lease', { timeout: 5000 });
+    if (await page.$eval('.rr-steps', e => e.hidden)) throw new Error('the steps are not shown after All options');
+    await shut();
+
+    // anything to decide opens the steps from the start: a month never billed, a late fee, a first part month
+    const decide = {
+      backlog: (c) => { c.periods = [{ ...c.periods[0], kind: 'backlog', start: '2026-10-11', end: '2026-11-10', due: '2026-11-10' }, c.periods[0]]; },
+      'late fee': (c) => { c.late_fees = [{ invoice_id: 'INV-00002', tenant_id: 'TNT-00001', fee: 500, due_date: '2026-10-10', balance: 28000 }]; },
+      'part month': (c) => { c.periods = [{ ...c.periods[0], first_stub: true }]; c.joined = { ...c.periods[0], kind: 'current' }; }
+    };
+    for (const [what, change] of Object.entries(decide)) {
+      await page.evaluate((src) => {
+        window.__rentPlain = window.__rentPlain || JSON.stringify(window.__rentOffer);
+        window.__rentOffer = JSON.parse(window.__rentPlain);
+        new Function('c', 'return (' + src + ')(c)')(window.__rentOffer[0]);
+      }, change.toString());
+      await open();
+      await page.waitForSelector('.rr-lease', { timeout: 8000 });
+      const quick = await page.$('.rr-quick-note');
+      await shut();
+      if (quick) throw new Error(`a ${what} to decide still opened the one screen`);
+    }
+  } finally {
+    await page.evaluate(() => { window.__restoreFetch(); localStorage.removeItem('vipm.generateRent.v2'); });
+    await page.evaluate(() => document.querySelectorAll('.backdrop').forEach(b => b.remove()));
+  }
 });
 
 await step('each record page adds from where you are: a lease\'s Documents tab adds a document linked to it', async () => {

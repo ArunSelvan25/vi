@@ -39,6 +39,7 @@ const SHELL = [
   './assets/js/api.js',
   './assets/js/app.js',
   './assets/js/config.js',
+  './assets/js/features.js',
   './assets/js/pwa.js',
   './assets/js/router.js',
   './assets/js/schema.js',

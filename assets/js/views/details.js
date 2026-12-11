@@ -13,6 +13,7 @@ import { recordPaymentFor } from './invoices.js';
 import { OPEN, sum, newestFirst, canPay, country, telHref, btn, managerBtn, linkBtn, viewAll, missing,
          deleteBtn, invoiceTable, paymentTable, leaseTable, ticketTable, expenseTable, documentTable,
          expenseRow, tenantCard, leaseCard } from './records.js';
+import { feature } from '../features.js';
 import { addButton, tableAdd, panelActions, invoiceDefaults, addInvoice, addPayment, addTicket, addExpense,
          addDocument, addLease } from './adders.js';
 
@@ -103,7 +104,7 @@ function propertyPage(property, s, ctx) {
     }),
     el('div', { class: 'grid-2' }, [
       panel('Collected vs spent', barChart(store.labelSeries(s.series), { height: 200 })),
-      panel('Open maintenance', recordList(s.openTickets, ticketRow, { limit: 6, empty: 'Nothing open.' }), {
+      feature('maintenance') && panel('Open maintenance', recordList(s.openTickets, ticketRow, { limit: 6, empty: 'Nothing open.' }), {
         flush: true, count: counts.openTickets,
         action: panelActions(addButton('New ticket', newTicket), counts.maintenance ? viewAll(() => t.select('maintenance')) : null)
       })
@@ -136,9 +137,9 @@ function propertyPage(property, s, ctx) {
                                              add: tableAdd('Record payment', newPayment) }) },
     { key: 'expenses', label: 'Expenses', count: counts.expenses,
       render: () => expenseTable({ scope }, { hide: ['property_id'], add: tableAdd('Add expense', newExpense) }) },
-    { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
+    feature('maintenance') && { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
       render: () => ticketTable({ scope }, { hide: ['property_id'], add: tableAdd('New ticket', newTicket) }) },
-    { key: 'documents', label: 'Documents', count: counts.documents,
+    feature('documents') && { key: 'documents', label: 'Documents', count: counts.documents,
       render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Property', id)) }) }
   ], { active: ctx.query?.tab, base: hrefFor('properties', id) });
 
@@ -258,7 +259,7 @@ function unitPage(unit, s, ctx) {
         { flush: true, count: counts.payments, action: panelActions(
             addButton('Record payment', newPayment, 'card'), counts.payments > 5 ? viewAll(() => t.select('payments')) : null) })
     ]),
-    panel('Open maintenance', recordList(s.openTickets, ticketRow, { limit: 5, empty: 'Nothing open.' }),
+    feature('maintenance') && panel('Open maintenance', recordList(s.openTickets, ticketRow, { limit: 5, empty: 'Nothing open.' }),
       { flush: true, count: counts.openTickets, action: panelActions(
           addButton('New ticket', newTicket), counts.maintenance ? viewAll(() => t.select('maintenance')) : null) })
   ]);
@@ -273,9 +274,9 @@ function unitPage(unit, s, ctx) {
                                              add: tableAdd('Record payment', newPayment) }) },
     { key: 'leases', label: 'Lease history', count: leases.length,
       render: () => leaseTable(leases, { hide: ['property_id', 'unit_id'], add: tableAdd('New lease', () => addLease(here)) }) },
-    { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
+    feature('maintenance') && { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
       render: () => ticketTable({ scope }, { hide: ['property_id', 'unit_id'], add: tableAdd('New ticket', newTicket) }) },
-    { key: 'documents', label: 'Documents', count: counts.documents,
+    feature('documents') && { key: 'documents', label: 'Documents', count: counts.documents,
       render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Unit', id)) }) },
     { key: 'activity', label: 'Activity',
       render: () => awaiting(() => store.history('units', id), (h) =>
@@ -460,9 +461,9 @@ function tenantPage(tenant, s, ctx) {
     { key: 'leases', label: 'Leases', count: allLeases.length,
       render: () => leaseTable(allLeases, { hide: shared.length ? [] : ['tenant_id'],
                                             add: tableAdd('New lease', () => addLease({ tenant_id: id })) }) },
-    { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
+    feature('maintenance') && { key: 'maintenance', label: 'Maintenance', count: counts.maintenance,
       render: () => ticketTable({ scope }, { add: tableAdd('New ticket', newTicket) }) },
-    { key: 'documents', label: 'Documents', count: counts.documents,
+    feature('documents') && { key: 'documents', label: 'Documents', count: counts.documents,
       render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Tenant', id)) }) },
     { key: 'activity', label: 'Activity',
       render: () => awaiting(() => store.history('tenants', id), (h) =>
