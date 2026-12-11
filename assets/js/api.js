@@ -72,3 +72,4 @@ export async function ping(url) {
   if (!body.ok) throw new ApiError(body.error || 'Ping failed', 'PING');
   return body.data;
 }
+
