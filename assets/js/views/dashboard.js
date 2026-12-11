@@ -359,6 +359,9 @@ function collectionRate(loadReport) {
 }
 
 /** The latest payments and expenses together, newest first. */
+/** Enter or Space on a focused activity row opens it, as a click does */
+const actKey = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } };
+
 function recentActivity() {
   const load = () => Promise.all([
     store.page('payments', { sort: 'payment_date', dir: 'desc', pageSize: 5 }),
@@ -370,13 +373,13 @@ function recentActivity() {
       ...exp.rows.map(e => ({ when: e.date, seq: e.id, kind: 'out', e }))
     ].sort((a, b) => String(b.when).localeCompare(String(a.when)) || String(b.seq).localeCompare(String(a.seq))).slice(0, 5);
     const body = rows.length ? el('ul', { class: 'activity' }, rows.map(r => r.kind === 'in'
-      ? el('li', { class: 'act-row', title: 'Quick view', onClick: (e) => openQuickView('payments', r.p, e.currentTarget) }, [
+      ? el('li', { class: 'act-row', title: 'Quick view', tabindex: 0, role: 'button', onClick: (e) => openQuickView('payments', r.p, e.currentTarget), onKeydown: actKey }, [
           el('span', { class: 'icon-tile t-ok', 'aria-hidden': 'true' }, [icon('card', 16)]),
           el('div', { class: 'act-main' }, [el('strong', { text: r.p.tenant_id ? store.label('tenants', r.p.tenant_id) : 'Payment' }),
                                             el('small', { text: [date(r.p.payment_date), r.p.method].filter(Boolean).join(' · ') })]),
           el('b', { class: 'num act-in', text: '+' + money(r.p.amount) })
         ])
-      : el('li', { class: 'act-row', title: 'Quick view', onClick: (e) => openQuickView('expenses', r.e, e.currentTarget) }, [
+      : el('li', { class: 'act-row', title: 'Quick view', tabindex: 0, role: 'button', onClick: (e) => openQuickView('expenses', r.e, e.currentTarget), onKeydown: actKey }, [
           el('span', { class: 'icon-tile t-warn', 'aria-hidden': 'true' }, [icon('receipt', 16)]),
           el('div', { class: 'act-main' }, [el('strong', { text: r.e.description || r.e.category || 'Expense' }),
                                             el('small', { text: [date(r.e.date), store.label('properties', r.e.property_id)].filter(Boolean).join(' · ') })]),

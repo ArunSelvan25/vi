@@ -3842,7 +3842,7 @@ body.qv-open-body { overflow: hidden; }
 .modal small.muted, .modal small.help { font-size: 12px; }
 /* bigger touch areas for links set in text (layout unchanged) */
 @media (max-width: 760px) {
-  .crumbs a, .data-table a.ref, a.copyable-text, a.link, button.link, .rr-older > summary {
+  .crumbs a, a.ref, a.copyable-text, a.link, button.link, .rr-older > summary {
     padding-block: 6px; margin-block: -6px;
   }
   .link-btn { padding: 8px 12px; }
