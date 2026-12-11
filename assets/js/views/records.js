@@ -1,5 +1,5 @@
 import { el, icon, money, date, badge, today, daysBetween, whatsappLink, emptyState, confirmDialog, toast,
-         isoDate, safeUrl, modal } from '../ui.js';
+         safeUrl, modal } from '../ui.js';
 import { store } from '../store.js';
 import { entities, tableFields, fieldByKey, rentDayLabel } from '../schema.js';
 import { navigate, refreshView } from '../router.js';
@@ -10,7 +10,7 @@ import { detailPage, stat, statRow, panel, props, schemaProps, facts, notice, ta
          copyable, avatar, hrefFor, DOC_ENTITY, awaiting } from '../components/detail.js';
 import { recordPaymentFor, showInvoice, showReceipt, openInvoiceForm, voidInvoiceFor,
          invoiceMessage } from './invoices.js';
-import { openRenewLease, openSettleDeposit } from './leases.js';
+import { openRenewLease, openSettleDeposit, openRentIncrease, undoRentIncrease } from './leases.js';
 import { householdList, openOccupants } from '../components/occupants.js';
 import { splitPanelBody, openUpdateShares, sharesText } from '../components/split.js';
 import { openGenerateRent } from './rentrun.js';
@@ -200,16 +200,52 @@ export function leaseCard(lease) {
 
 // ── lease ───────────────────────────────────────────────────────────────────
 
-/** The next anniversary on which an escalating rent goes up, within the term. */
-function nextEscalation(lease) {
-  if (!Number(lease.escalation_pct) || !lease.start_date || lease.status !== 'Active') return null;
-  const d = new Date(lease.start_date + 'T00:00:00');
-  if (isNaN(d)) return null;
+/**
+ * The lease's next rent increase in a word: approved and still to start, or
+ * waiting for a decision. Null when nothing is coming.
+ */
+function nextIncreaseText(lease) {
   const t = today();
-  while (isoDate(d) <= t) d.setFullYear(d.getFullYear() + 1);
-  const on = isoDate(d);
-  if (lease.end_date && on > lease.end_date) return null;
-  return { on, rent: store.currentRent(lease, on) };
+  const ahead = store.increasesOf(lease).filter(x => x.decision === 'Approved' && x.anniversary > t)[0];
+  if (ahead) return `${date(ahead.anniversary)} → ${money(ahead.new_rent)} · approved`;
+  const p = store.pendingIncrease(lease);
+  return p ? `${date(p.anniversary)} · ${money(p.suggested)} suggested · not approved` : null;
+}
+
+/**
+ * The increase waiting for a decision, when it is due within a month or has
+ * passed — on a running lease, where it still changes what is billed.
+ */
+function increaseNotice(lease, again) {
+  const p = store.pendingIncrease(lease);
+  if (!p || !['Active', 'Upcoming'].includes(lease.status)) return null;
+  const days = daysBetween(today(), p.anniversary);
+  if (days > 30) return null;
+  const decide = store.can('manager') ? btn('Decide', 'check', () => openRentIncrease(lease, { onDone: again })) : null;
+  return notice(days <= 0
+    ? `The ${p.pct}% yearly increase from ${date(p.anniversary)} has not been decided, so ${money(p.current)} is still billed.`
+    : `The ${p.pct}% yearly increase from ${date(p.anniversary)} (${money(p.suggested)} suggested) is waiting for a decision. ` +
+      `Until it is approved the rent stays ${money(p.current)}.`, days <= 0 ? 'danger' : 'warn', decide);
+}
+
+/** Every yearly increase decided on the lease, newest first; the latest can be undone. */
+function increaseHistory(lease, again) {
+  const list = store.increasesOf(lease).reverse();
+  if (!list.length) return null;
+  return el('div', { class: 'stack' }, [
+    el('h4', { text: 'Yearly increases' }),
+    recordList(list, (x, i) => el('div', { class: 'rec-row' }, [
+      el('span', { class: 'rec-icon tone-' + (x.decision === 'Approved' ? 'ok' : 'muted') }, [icon(x.decision === 'Approved' ? 'check' : 'ban', 15)]),
+      el('span', { class: 'rec-main' }, [
+        el('strong', { text: `${date(x.anniversary)} · ` + (x.decision === 'Approved' ? `${money(x.new_rent)} / mo` : 'skipped') }),
+        el('small', { class: 'muted', text: [x.note, x.created_by && x.created_by !== 'system' ? 'by ' + x.created_by : null]
+          .filter(Boolean).join(' · ') || (x.created_by === 'system' ? 'Applied automatically before increases needed approval' : '') })
+      ]),
+      i === 0 && store.can('manager')
+        ? el('span', { class: 'rec-side' }, [btn('Undo', 'renew', () => undoRentIncrease(lease, x, { onDone: again }), 'btn-ghost btn-sm')])
+        : null
+    ]))
+  ]);
 }
 
 /**
@@ -291,7 +327,7 @@ function leasePage(lease, s, ctx) {
   const rentNow = store.currentRent(lease);
   const left = lease.end_date ? daysBetween(today(), lease.end_date) : null;
   const renewedTo = store.leases.find(l => l.renewed_from === id);
-  const escalation = nextEscalation(lease);
+  const nextIncrease = nextIncreaseText(lease);
   const again = () => refreshView();
   const canRenew = store.can('manager') && lease.end_date && lease.status !== 'Terminated' && !renewedTo;
   const alertDays = Number(store.settings.lease_expiry_alert_days || 45);
@@ -318,15 +354,16 @@ function leasePage(lease, s, ctx) {
         ? notice(`This lease ends in ${left} day${left === 1 ? '' : 's'} (${date(lease.end_date)}).` +
                  (canRenew ? ' Use Renew above to carry it on.' : ''), 'warn')
         : null,
+    increaseNotice(lease, again),
     panel('Term', el('div', { class: 'stack' }, [
       termProgress(lease),
       facts([
         ['Rent now', money(rentNow) + ' / mo'],
-        rentNow !== Number(lease.rent_amount) ? ['Base rent', money(lease.rent_amount) + ' / mo'] : null,
+        rentNow !== Number(lease.rent_amount) ? ['Starting rent', money(lease.rent_amount) + ' / mo'] : null,
         lease.frequency && lease.frequency !== 'Monthly' ? ['Billing', lease.frequency] : null,
         ['Rent day', rentDayLabel(lease.rent_day) || null],
-        Number(lease.escalation_pct) ? ['Escalation', lease.escalation_pct + '% yearly'] : null,
-        escalation ? ['Next increase', `${date(escalation.on)} → ${money(escalation.rent)}`] : null,
+        Number(lease.escalation_pct) ? ['Escalation', lease.escalation_pct + '% yearly, when approved'] : null,
+        nextIncrease ? ['Next increase', nextIncrease] : null,
         ['Late fee', lateFee],
         ['GST on rent', Number(lease.gst_rate) ? lease.gst_rate + '%' : null],
         ['Security deposit', money(lease.deposit_amount)],
@@ -335,7 +372,8 @@ function leasePage(lease, s, ctx) {
         ledger.refunded ? ['Deposit refunded', money(ledger.refunded)] : null,
         ['Deposit held now', money(ledger.held), ledger.held > 0 ? 'ok' : null],
         lease.notes ? ['Notes', el('span', { class: 'prewrap', text: lease.notes }), null, true] : null
-      ])
+      ]),
+      increaseHistory(lease, again)
     ])),
     rentPanel(lease, again),
     panel('Occupants', householdList(lease, { onChanged: again }), {
@@ -531,7 +569,7 @@ function invoicePage(inv, items, payments, lateFee) {
   const late = open && inv.due_date && inv.due_date < today() ? daysBetween(inv.due_date, today()) : 0;
   const dueIn = open && inv.due_date && !late ? daysBetween(today(), inv.due_date) : null;
   const again = () => refreshView();
-  const wa = tenant?.phone && inv.status !== 'Draft' ? whatsappLink(tenant.phone, invoiceMessage(inv), country()) : '';
+  const wa = tenant?.phone && inv.status !== 'Draft' ? whatsappLink(tenant.phone, invoiceMessage(inv, items), country()) : '';
   const period = inv.period_start ? `${date(inv.period_start)} – ${date(inv.period_end)}` : null;
 
   const events = [

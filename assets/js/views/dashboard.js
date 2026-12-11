@@ -1,9 +1,10 @@
-import { el, icon, money, date, badge, daysBetween, today } from '../ui.js';
+import { el, icon, money, date, badge, daysBetween, today, whatsappLink } from '../ui.js';
 import { store } from '../store.js';
 import { navigate } from '../router.js';
 import { rankedBars } from '../components/charts.js';
 import { feature } from '../features.js';
-import { openRenewLease } from './leases.js';
+import { openRenewLease, openRentIncrease, increaseMessage } from './leases.js';
+import { balanceMessage } from './invoices.js';
 import { refreshView } from '../router.js';
 import { ref, awaiting } from '../components/detail.js';
 import { api } from '../api.js';
@@ -77,6 +78,53 @@ function rentToBill() {
   }, { inline: true });
 }
 
+const country = () => store.settings.whatsapp_country_code || '91';
+
+/** A WhatsApp icon button that opens a chat with the message written, or null without a phone. */
+function whatsappIcon(phone, text, title) {
+  if (!phone) return null;
+  return el('a', { class: 'icon-btn', href: whatsappLink(phone, text, country()), target: '_blank',
+                   rel: 'noopener noreferrer', title, 'aria-label': title }, [icon('whatsapp', 16)]);
+}
+
+/**
+ * Yearly increases to act on in the next 30 days: those waiting for a decision
+ * (with Decide), and those approved and still to start (with a message for the
+ * tenant). Nothing goes up unless it is approved.
+ */
+function rentIncreasesPanel() {
+  const list = store.rentIncreases(30);
+  if (!list.length) return null;
+  const t = today();
+  const rows = list.map(x => {
+    const { lease } = x;
+    const tenant = store.byId('tenants', lease.tenant_id);
+    const pending = x.kind === 'pending';
+    const days = daysBetween(t, x.anniversary);
+    const when = pending
+      ? badge(days <= 0 ? 'Not decided' : `in ${days} day${days === 1 ? '' : 's'}`, days <= 0 ? 'danger' : 'warn')
+      : badge('Approved', 'ok');
+    const action = pending
+      ? (store.can('manager')
+          ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
+                           onClick: () => openRentIncrease(lease, { onDone: () => refreshView() }) }, ['Decide'])
+          : null)
+      : whatsappIcon(tenant?.phone, increaseMessage(lease, x.rent, x.anniversary, x.current), 'Tell the tenant on WhatsApp');
+    return el('li', { class: 'list-row' }, [
+      el('div', {}, [
+        el('strong', {}, [ref('tenants', lease.tenant_id)]),
+        el('small', { class: 'muted' }, [' · ', ref('units', lease.unit_id)]),
+        el('small', { class: 'block muted', text: pending
+          ? `${money(x.current)} → ${money(x.rent)} suggested (${x.pct}%) from ${date(x.anniversary)}`
+          : `${money(x.current)} → ${money(x.rent)} from ${date(x.anniversary)}` })
+      ]),
+      el('span', { class: 'list-meta' }, [when, action])
+    ]);
+  });
+  const waiting = list.filter(x => x.kind === 'pending').length;
+  return panel('Rent increases', el('ul', { class: 'list' }, rows), { count: waiting || undefined });
+}
+
 export function dashboardView() {
   const s = store.stats;
   // the lists and trend below, worked out by the server with each snapshot
@@ -111,12 +159,18 @@ export function dashboardView() {
 
   // ── attention lists ─────────────────────────────────────────────────────
   const arrears = d.arrears || [];
+  // each name opens the tenant; the button sends them their balance on WhatsApp
   const arrearsBody = arrears.length
-    ? rankedBars(arrears.map(a => ({
-        label: store.label('tenants', a.tenant_id),
-        value: a.balance,
-        tone: daysBetween(a.oldest, today()) > 30 ? 'danger' : 'warn'
-      })))
+    ? rankedBars(arrears.map(a => {
+        const tenant = store.byId('tenants', a.tenant_id);
+        return {
+          label: store.label('tenants', a.tenant_id),
+          href: '#/tenants/' + encodeURIComponent(a.tenant_id),
+          value: a.balance,
+          tone: daysBetween(a.oldest, today()) > 30 ? 'danger' : 'warn',
+          action: tenant ? whatsappIcon(tenant.phone, balanceMessage(tenant, a.balance, a.oldest), 'Remind on WhatsApp') : null
+        };
+      }))
     : el('p', { class: 'muted', text: 'No outstanding balances. Nicely done.' });
 
   const expiring = store.expiringLeases(Number(store.settings.lease_expiry_alert_days || 45));
@@ -181,6 +235,7 @@ export function dashboardView() {
 
   // tickets and documents only take up room when there is something in them
   const extra = [
+    rentIncreasesPanel(),
     feature('maintenance') && openTickets.length
       ? panel('Maintenance queue', ticketBody, {
           count: d.open_tickets || undefined,

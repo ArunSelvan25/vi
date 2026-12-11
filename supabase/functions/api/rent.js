@@ -70,18 +70,66 @@ export function rentDayIn(year, month, rentDay) {
   return new Date(first.getFullYear(), first.getMonth(), Math.min(rentDay, lastOfMonth(first).getDate()));
 }
 
+// ── yearly increases ────────────────────────────────────────────────────────
+//
+// A lease's escalation % is only a suggestion. Each anniversary of the lease
+// start is decided by the owner, in order: Approved (the rent becomes the
+// amount approved, from the anniversary) or Skipped (it stays). Until an
+// anniversary is decided, the rent before it goes on being billed. The
+// decisions travel with the lease as `lease._increases`:
+// [{ anniversary, decision: 'Approved'|'Skipped', new_rent }].
+
+/** A lease's decisions, earliest first. */
+function decisionsOf(lease) {
+  return (lease._increases || []).filter(x => day(x.anniversary))
+    .slice().sort((a, b) => String(a.anniversary).localeCompare(String(b.anniversary)));
+}
+
 /**
- * The monthly rent in force on a date: the lease rent, raised by the annual
- * escalation on each anniversary of the lease start.
+ * The k-th anniversary of the lease start (k ≥ 1), or null. A 29 February
+ * start falls on 1 March in other years.
+ */
+export function anniversaryOf(lease, k) {
+  const s = day(lease.start_date);
+  return s ? new Date(s.getFullYear() + k, s.getMonth(), s.getDate()) : null;
+}
+
+/**
+ * The monthly rent in force on a date: the lease rent, or the latest approved
+ * increase on or before that date.
  */
 export function rentOn(lease, onDate) {
-  const base = Number(lease.rent_amount) || 0;
+  let rent = round2(Number(lease.rent_amount) || 0);
+  const at = day(onDate);
+  if (!at) return rent;
+  for (const x of decisionsOf(lease)) {
+    if (day(x.anniversary) > at) break;
+    if (x.decision === 'Approved') rent = round2(x.new_rent);
+  }
+  return rent;
+}
+
+/**
+ * The next yearly increase waiting for a decision, or null: the first
+ * anniversary after the last one decided, within the lease's term.
+ *
+ * @returns {{ anniversary, current, suggested, pct } | null} `current` is the
+ *   rent the day before; `suggested` is that raised by the lease's %.
+ */
+export function pendingIncrease(lease) {
   const pct = Number(lease.escalation_pct) || 0;
-  const start = day(lease.start_date), at = day(onDate);
-  if (!pct || !start || !at || at < start) return round2(base);
-  const months = (at.getFullYear() - start.getFullYear()) * 12 + (at.getMonth() - start.getMonth()) -
-                 (at.getDate() < start.getDate() ? 1 : 0);
-  return round2(base * Math.pow(1 + pct / 100, Math.floor(Math.max(0, months) / 12)));
+  if (!(pct > 0) || !day(lease.start_date)) return null;
+  const decided = decisionsOf(lease);
+  const last = decided.length ? day(decided[decided.length - 1].anniversary) : null;
+  const end = lease.end_date ? day(lease.end_date) : null;
+  for (let k = 1; k <= 100; k++) {
+    const at = anniversaryOf(lease, k);
+    if (end && at > end) return null;
+    if (last && at <= last) continue;
+    const current = rentOn(lease, plusDays(at, -1));
+    return { anniversary: iso(at), current, suggested: round2(current * (1 + pct / 100)), pct };
+  }
+  return null;
 }
 
 // ── cycles ──────────────────────────────────────────────────────────────────

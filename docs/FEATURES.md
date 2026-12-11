@@ -33,12 +33,20 @@
 - **Late fees** — set one on the lease. It is never added automatically: it is
   offered, unticked, when you next generate rent, and on the overdue invoice's
   own page, where it can also be waived for good with a reason.
-- **Annual escalation %** — rent compounds on each lease anniversary. The rent
-  roll, property, tenant and lease pages show the rent in force today and the
-  next increase, so you know what to bill.
+- **Yearly increase, only when you approve it.** A lease's escalation % is a
+  suggestion: on each anniversary the increase waits for you to **Approve**
+  it (the new rent is filled in from the %, and you can change it) or **Skip**
+  it this year. Until then the old rent goes on being billed, and Generate
+  rent marks the period *Increase not decided*; approving later raises only
+  what is not billed yet. The dashboard lists increases due in the next 30
+  days, or passed and not decided, with *Decide*, and approved ones still to
+  start with a WhatsApp message telling the tenant. The lease page shows each
+  decision and lets you undo the latest. The rent roll, property, tenant and
+  lease pages show the rent in force today.
 - **Renew a lease** from the lease list, a tenant's page, or by clicking it in
-  the dashboard's *Leases expiring* list: it starts the day after, suggests this
-  year's escalated rent, and carries the deposit over so it is counted once.
+  the dashboard's *Leases expiring* list: it starts the day after, suggests the
+  rent with the lease's yearly % added (type the old rent to keep it), and
+  carries the deposit over so it is counted once.
 - Status maintained automatically from the dates: Upcoming → Active → Expired,
   plus manual Terminated. It updates the moment a lease is saved, not on the
   next page load.
@@ -139,8 +147,9 @@
   date range — opening balance, each charge and payment, running and closing
   balance, and the deposit position.
 - **WhatsApp and UPI** — share an invoice, receipt, statement or balance on
-  WhatsApp with the message written; *Pay via UPI* opens the tenant's UPI app
-  with the amount filled in.
+  WhatsApp with the message written; an invoice's message lists each charge
+  (rent, electricity units × rate, other charges) above the total. *Pay via
+  UPI* opens the tenant's UPI app with the amount filled in.
 - **"Deposits held" means money actually received** — an unpaid deposit shows as
   outstanding, not as a liability you are holding.
 - **Deleting a payment puts the invoice back**, restoring its balance and status.
@@ -186,8 +195,11 @@
 - Five figures, each said once: collected this month (compared with the same
   point last month), outstanding (with overdue split out), occupancy, the
   monthly rent roll (with escalation), and deposits held.
-- Rent to bill, rent arrears ranked by size with the oldest debt flagged, and
-  leases expiring.
+- Rent to bill, rent arrears ranked by size with the oldest debt flagged —
+  each name opens the tenant, and a WhatsApp button sends them their balance —
+  and leases expiring.
+- **Rent increases** waiting for a decision or approved and about to start,
+  shown only when there are some.
 - The maintenance queue, documents expiring and vacant units appear only when
   there is something in them.
 - Every card is clickable through to the underlying records. The cash-flow

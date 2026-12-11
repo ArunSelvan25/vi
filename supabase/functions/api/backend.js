@@ -24,7 +24,7 @@ import {
 } from './queries.js';
 import {
   validRentDay, rentOn, rentPeriods, joinFirstStub, rentLineText, lateFeeFrom, CYCLES_PER_INVOICE,
-  groupSplits, splitFor, splitHold, splitAmount
+  groupSplits, splitFor, splitHold, splitAmount, pendingIncrease
 } from './rent.js';
 
 export { validRentDay, lateFeeFrom };
@@ -230,7 +230,8 @@ const READ_ONLY_ACTIONS = { ping: 1, login: 1, bootstrap: 1, list: 1, me: 1, sta
 /** Tables written only through their own actions, never the generic create/update/remove. */
 const OWN_ACTIONS_ONLY = {
   RentOffline: 'Mark as billed outside the app on Generate rent',
-  LeaseSplits: 'Update shares on the lease'
+  LeaseSplits: 'Update shares on the lease',
+  RentIncreases: 'Approve or skip the increase on the lease'
 };
 export { READ_ONLY_ACTIONS };
 
@@ -278,6 +279,8 @@ async function route(r, action, payload, token) {
     case 'setPrimaryTenant': return ok(await withSnapshot(r, payload, user, await setPrimaryTenant(r, payload, user)));
     case 'saveSplit':        return ok(await withSnapshot(r, payload, user, await saveSplitAction(r, payload, user)));
     case 'removeSplit':      return ok(await withSnapshot(r, payload, user, await removeSplit(r, payload, user)));
+    case 'decideIncrease':   return ok(await withSnapshot(r, payload, user, await decideIncrease(r, payload, user)));
+    case 'undoIncrease':     return ok(await withSnapshot(r, payload, user, await undoIncrease(r, payload, user)));
     case 'refreshStatuses':  requireRole(user, 'manager'); return ok(await withSnapshot(r, payload, user, await refreshStatuses(r, user)));
     case 'createUser':       return ok({ row: await createUser(r, payload, user) });
     case 'resetPassword':    return ok(await resetPassword(r, payload, user));
@@ -1137,7 +1140,8 @@ async function renewLease(r, payload, user) {
   const carry = payload.carry_deposit !== false;
   const held = carry ? (await depositLedger(r, old)).held : 0;
   const rent = payload.rent_amount !== undefined && payload.rent_amount !== ''
-    ? round2(num(payload.rent_amount)) : round2(currentMonthlyRent(r, old, old.end_date));
+    ? round2(num(payload.rent_amount))
+    : round2(currentMonthlyRent(r, withIncreases(old, await increasesByLease(r)), old.end_date));
 
   const renewed = await writeRowLocked(r, 'create', 'Leases', { table: 'Leases', data: {
     property_id: old.property_id, unit_id: old.unit_id, tenant_id: old.tenant_id,
@@ -1515,9 +1519,101 @@ async function removeSplit(r, payload, user) {
   return { lease: await findRow(r, 'Leases', lease.id), splits: await splitsOf(r, lease.id) };
 }
 
-/** The monthly rent in force on a date, with annual escalation compounded from the lease start. */
+/** The monthly rent in force on a date: the lease rent, or the latest increase approved by then. */
 export function currentMonthlyRent(r, lease, onDate) {
   return rentOn(lease, onDate || today(r));
+}
+
+// ──────────────────────────────────────────────────────── yearly increases ──
+//
+// A lease's escalation % only suggests the increase: each anniversary waits
+// for the owner to approve it (at any amount) or skip it — rent.js has the
+// rules. Decisions are rent_increases rows, one per anniversary, in order.
+
+/** Every lease's decisions, as rent.js reads them: lease id → rows, earliest first. */
+async function increasesByLease(r) {
+  const by = {};
+  for (const x of await readTable(r, 'RentIncreases')) (by[x.lease_id] = by[x.lease_id] || []).push(x);
+  Object.values(by).forEach(list => list.sort((a, b) => String(a.anniversary).localeCompare(String(b.anniversary))));
+  return by;
+}
+
+/** A lease with its decisions attached, so rentOn and pendingIncrease can read them. */
+function withIncreases(lease, by) {
+  return { ...lease, _increases: by[lease.id] || [] };
+}
+
+/** One decision as the browser keeps it on the lease. */
+function increaseForClient(x) {
+  return { id: x.id, anniversary: x.anniversary, decision: x.decision,
+           new_rent: x.new_rent === '' ? null : num(x.new_rent), note: x.note || '',
+           created_by: x.created_by || '', created_at: x.created_at };
+}
+
+/**
+ * Approve or skip the next yearly increase on a lease. Only the anniversary
+ * waiting next can be decided, so they are decided in order. An approval
+ * takes effect from the anniversary for every rent period not billed yet.
+ *
+ * @param payload { lease_id, anniversary, decision: 'Approved'|'Skipped', new_rent, note }
+ */
+async function decideIncrease(r, payload, user) {
+  requireRole(user, 'manager');
+  const found = await findRow(r, 'Leases', payload.lease_id);
+  if (!found) throw new Error('Lease ' + payload.lease_id + ' not found');
+  const decision = payload.decision === 'Approved' || payload.decision === 'Skipped' ? payload.decision : '';
+  if (!decision) throw new Error('Choose whether to approve or skip the increase.');
+  const lease = withIncreases(found, await increasesByLease(r));
+  const next = pendingIncrease(lease);
+  if (!next) throw new Error(lease.id + ' has no yearly increase waiting to be decided.');
+  if (payload.anniversary && String(payload.anniversary) !== next.anniversary) {
+    throw new Error('The increase from ' + next.anniversary + ' is the one waiting on ' + lease.id +
+                    '. Refresh to see where it stands.');
+  }
+  let newRent = null;
+  if (decision === 'Approved') {
+    newRent = round2(num(payload.new_rent));
+    if (!(newRent > 0)) throw new Error('Enter the new monthly rent.');
+  }
+  const note = String(payload.note || '').trim().slice(0, 500);
+  const row = await createRow(r, 'RentIncreases', {
+    lease_id: lease.id, anniversary: next.anniversary, decision, new_rent: newRent, note,
+    created_by: user.name || user.phone || ''
+  }, user, true);
+  await log(r, user, decision === 'Approved' ? 'increase-approved' : 'increase-skipped', 'Leases', lease.id,
+            next.anniversary + ' · ' + (decision === 'Approved' ? next.current + ' → ' + newRent : 'stays ' + next.current) +
+            (note ? ' · ' + note.slice(0, 120) : ''));
+  return { increase: increaseForClient(row) };
+}
+
+/**
+ * Take back the latest decision on a lease: the anniversary waits for a
+ * decision again. An approval is refused once a rent invoice covering any day
+ * from its anniversary on has been raised — void (or delete the draft) first,
+ * so no invoice disagrees with the rent the lease then shows.
+ */
+async function undoIncrease(r, payload, user) {
+  requireRole(user, 'manager');
+  const row = await findRow(r, 'RentIncreases', payload.id);
+  if (!row) throw new Error('That decision no longer exists.');
+  const list = (await increasesByLease(r))[row.lease_id] || [];
+  if (list[list.length - 1].id !== row.id) {
+    throw new Error('Only the latest decision on a lease can be undone. Undo the one from ' +
+                    list[list.length - 1].anniversary + ' first.');
+  }
+  if (row.decision === 'Approved') {
+    const billed = (await readTable(r, 'Invoices')).find(inv =>
+      inv.lease_id === row.lease_id && String(inv.type) === 'Rent' && String(inv.status) !== 'Void' &&
+      inv.period_end && String(inv.period_end) >= String(row.anniversary));
+    if (billed) {
+      throw new Error(billed.id + ' already bills rent from ' + row.anniversary + ' on. ' +
+                      (String(billed.status) === 'Draft' ? 'Delete that draft' : 'Void it') + ' first, then undo the increase.');
+    }
+  }
+  await removeRow(r, 'RentIncreases', row.id);
+  await log(r, user, 'increase-undone', 'Leases', row.lease_id,
+            row.anniversary + ' · ' + row.decision + (row.decision === 'Approved' ? ' ' + row.new_rent : ''));
+  return { removed: row.id };
 }
 
 export function addDays(d, n) { const out = new Date(d.getTime()); out.setDate(out.getDate() + n); return out; }
@@ -2154,7 +2250,8 @@ const DERIVED_FROM = {
   properties: ['properties', 'invoices'],
   units:      ['units', 'invoices'],
   tenants:    ['tenants', 'invoices'],
-  leases:     ['leases', 'lease_tenants', 'lease_splits', 'invoices', 'invoice_items', 'payments', 'expenses']
+  leases:     ['leases', 'lease_tenants', 'lease_splits', 'rent_increases', 'invoices', 'invoice_items', 'payments',
+               'expenses']
 };
 
 /**
@@ -2185,7 +2282,11 @@ async function derivedFigures(r) {
   for (const s of await readTable(r, 'LeaseSplits')) (splitRows[s.lease_id] = splitRows[s.lease_id] || []).push(s);
   const splits = {};
   Object.keys(splitRows).forEach(id => { splits[id] = groupSplits(splitRows[id]); });
-  return { owed, ledgers, occupants, splits };
+  // each lease's yearly increases, approved or skipped
+  const increases = {};
+  const byLease = await increasesByLease(r);
+  Object.keys(byLease).forEach(id => { increases[id] = byLease[id].map(increaseForClient); });
+  return { owed, ledgers, occupants, splits, increases };
 }
 
 const DERIVED = {
@@ -2194,6 +2295,7 @@ const DERIVED = {
   tenants:    (row, f) => ({ ...row, _owed: f.owed.tenant_id[row.id] || 0 }),
   leases:     (row, f) => ({ ...row, _deposit: f.ledgers[row.id] || { received: 0, applied: 0, refunded: 0, held: 0 },
                              _occupants: f.occupants[row.id] || [], _splits: f.splits[row.id] || [],
+                             _increases: f.increases[row.id] || [],
                              _split_attention: splitAttention(row, f.splits[row.id] || [], f.occupants[row.id] || []) })
 };
 
@@ -2697,7 +2799,9 @@ async function rentBook(r) {
   for (const o of await readTable(r, 'LeaseTenants')) push(occupants, o.lease_id, o);
   const splits = {};
   Object.keys(splitRows).forEach(id => { splits[id] = groupSplits(splitRows[id]); });
-  return { invoices, byId, billed, unperioded, lastBilled, offline, feeFor, feeOnItself, eb, splits, occupants };
+  const increases = await increasesByLease(r);
+  return { invoices, byId, billed, unperioded, lastBilled, offline, feeFor, feeOnItself, eb, splits, occupants,
+           increases };
 }
 
 /**
@@ -2738,7 +2842,7 @@ function offered(p) {
   return {
     start: p.start, end: p.end, due: p.due, raise_from: p.raise_from, kind: p.kind,
     amount: p.amount, first_stub: !!p.first_stub, final: !!p.final, joined: !!p.joined,
-    cycles: p.cycles.length,
+    cycles: p.cycles.length, cycle_starts: p.cycles.map(cy => cy.start),
     lines: p.lines.map(l => ({ start: l.start, end: l.end, days: l.days, month_days: l.monthDays,
                                rent: l.rent, amount: l.amount, text: rentLineText(l) }))
   };
@@ -2757,6 +2861,8 @@ function offered(p) {
  *          done             ended and billed to its last day — not listed
  */
 function rentCandidate(lease, book, t) {
+  // the rent of each period comes from the increases approved by its first day
+  lease = withIncreases(lease, book.increases);
   const base = {
     lease_id: lease.id, tenant_id: lease.tenant_id, unit_id: lease.unit_id, property_id: lease.property_id,
     lease_status: lease.status, frequency: lease.frequency || 'Monthly', rent_day: lease.rent_day,
@@ -2788,6 +2894,10 @@ function rentCandidate(lease, book, t) {
   const shaped = (p) => withPayers(offered(p), lease, book);
   const periods = raisable.map(shaped);
   // every period waiting only on new shares: the lease cannot be billed until they are set
+  // an increase not decided yet: periods from its anniversary are offered at the old rent, and the screen says so
+  const pending = pendingIncrease(lease);
+  const undecided = pending && [...raisable, ...(future ? [future] : [])]
+    .some(p => p.cycles.some(cy => cy.start >= pending.anniversary)) ? pending : null;
   const state = periods.length && periods.every(p => p.held) ? 'split_update_needed'
     : raisable.some(p => p.kind === 'current') ? 'ready'
     : raisable.length ? 'backlog'
@@ -2796,7 +2906,8 @@ function rentCandidate(lease, book, t) {
   return {
     ...base, state, periods,
     joined: joined ? shaped(joined) : null,
-    next: future ? shaped(future) : null
+    next: future ? shaped(future) : null,
+    increase_pending: undecided
   };
 }
 
@@ -3071,7 +3182,10 @@ async function generateRent(r, payload, user) {
   const saved = [];
   for (let n = 0; n < created.length; n++) {
     const inv = (await applyInvoiceTotals(r, created[n].id, user)) || created[n];
-    saved.push(inv);
+    // its lines go back too, so the result screen can share them on WhatsApp
+    saved.push({ ...inv, items: plan[n].priced.priced.map(p => ({
+      description: p.description, category: p.category, quantity: p.quantity, unit_amount: p.unit_amount, amount: p.amount
+    })) });
     for (const p of plan[n].priced.priced) {
       if (p._adjust) {
         await log(r, user, 'rent-adjusted', 'Invoices', inv.id,
@@ -3321,6 +3435,7 @@ async function computeStats(r) {
   const expenses = await readTable(r, 'Expenses');
   const maintenance = (await readTable(r, 'Maintenance')).filter(inPortfolio);
   const tenants = await readTable(r, 'Tenants');
+  const increases = await increasesByLease(r);
 
   const t = today(r);
   const month = t.slice(0, 7);
@@ -3346,9 +3461,9 @@ async function computeStats(r) {
     occupancy_rate: units.length ? Math.round((occupied / units.length) * 1000) / 10 : 0,
     active_leases: leases.filter(l => String(l.status) === 'Active').length,
     tenants: tenants.filter(tn => String(tn.status) === 'Active').length,
-    // the rent actually in force, escalation included
+    // the rent actually in force, approved increases included
     monthly_rent_roll: round2(leases.reduce((acc, l) =>
-      String(l.status) === 'Active' ? acc + currentMonthlyRent(r, l, t) : acc, 0)),
+      String(l.status) === 'Active' ? acc + currentMonthlyRent(r, withIncreases(l, increases), t) : acc, 0)),
     outstanding: sum(invoices, 'balance', i => ['Unpaid', 'Partial', 'Overdue'].indexOf(String(i.status)) >= 0),
     overdue: sum(invoices, 'balance', i => String(i.status) === 'Overdue'),
     overdue_count: invoices.filter(i => String(i.status) === 'Overdue').length,

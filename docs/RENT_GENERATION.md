@@ -35,8 +35,17 @@ A **cycle** runs from the day after one rent day to the next rent day.
 
 - A part month is charged **day by day, each calendar month at its own
   length** (August ÷ 31, September ÷ 30), one line per month on the invoice.
-- **Escalation:** each cycle is charged the rent in force on its first day.
-  With 5% a year from 11 Sep 2025, the cycle starting 11 Sep 2026 is ₹31,500.
+- **Yearly increase:** the lease's escalation % is only suggested. Each
+  anniversary of the lease start waits for the owner to **approve** it (the
+  new rent is prefilled from the %, and can be changed) or **skip** it this
+  year (the rent stays; next year is suggested on the unraised rent). Each
+  cycle is charged the rent in force on its first day. With 5% a year from
+  11 Sep 2025, approved at ₹31,500, the cycle starting 11 Sep 2026 is
+  ₹31,500; not yet decided, it is ₹30,000 and Generate rent marks it
+  *Increase not decided*. Approving later raises only periods not billed yet —
+  invoices already raised never change. A lease that does not start the day
+  after its rent day gets the increase from the first cycle starting on or
+  after the anniversary; the few days before that are charged the old rent.
 - **Quarterly / half-yearly / yearly:** one invoice bundles 3, 6 or 12
   cycles, due on the last one's rent day. Quarterly from 20 Jul, rent day 10:
   20 Jul – 10 Oct (part month + two whole months), due 10 Oct; then

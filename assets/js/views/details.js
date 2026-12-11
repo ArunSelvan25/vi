@@ -9,7 +9,7 @@ import { tableFields } from '../schema.js';
 import { detailPage, stat, statRow, panel, props, facts, notice, tabs, recordList, invoiceRow, paymentRow,
          leaseRow, ticketRow, documentRow, termProgress, timeline, eventsFor, ref, copyable, avatar,
          hrefFor, awaiting } from '../components/detail.js';
-import { recordPaymentFor } from './invoices.js';
+import { recordPaymentFor, balanceMessage } from './invoices.js';
 import { OPEN, sum, newestFirst, canPay, country, telHref, btn, managerBtn, linkBtn, viewAll, missing,
          deleteBtn, invoiceTable, paymentTable, leaseTable, ticketTable, expenseTable, documentTable,
          expenseRow, tenantCard, leaseCard } from './records.js';
@@ -379,14 +379,7 @@ function tenantPage(tenant, s, ctx) {
   const left = activeLease?.end_date ? daysBetween(today(), activeLease.end_date) : null;
   const again = () => refreshView();
 
-  const balanceText = [
-    `Hello ${tenant.full_name},`, '',
-    outstanding > 0
-      ? `Your balance with ${store.settings.org_name || 'us'} is ${money(outstanding)}.`
-      : `You have nothing outstanding with ${store.settings.org_name || 'us'}. Thank you.`,
-    outstanding > 0 && store.settings.upi_id ? `Pay by UPI to ${store.settings.upi_id}.` : null
-  ].filter(l => l !== null).join('\n');
-  const wa = tenant.phone ? whatsappLink(tenant.phone, balanceText, country()) : '';
+  const wa = tenant.phone ? whatsappLink(tenant.phone, balanceMessage(tenant, outstanding), country()) : '';
 
   // where they live, for a ticket they report
   const home = activeLease || sharedHome?.lease || null;

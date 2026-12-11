@@ -1,4 +1,4 @@
-import { el, icon, money, date, toast, modal, today, addDays, isoDate } from '../ui.js';
+import { el, icon, money, date, toast, modal, today, addDays, isoDate, confirmDialog } from '../ui.js';
 import { store } from '../store.js';
 import { crudView } from './crud.js';
 import { refreshView, navigate } from '../router.js';
@@ -188,7 +188,8 @@ export function openRenewLease(lease, { onDone } = {}) {
     el('div', { class: 'form-grid' }, [
       field('New start date', startInput),
       field('New end date *', endInput),
-      field('Monthly rent', rentInput, `Last rent ${money(finalRent)}` + (pct ? `, with this year's ${pct}% escalation applied` : '')),
+      field('Monthly rent', rentInput, `Last rent ${money(finalRent)}` +
+            (pct ? `. This adds the lease's ${pct}% yearly increase — type ${money(finalRent)} to keep the rent as it is.` : '')),
       field('Annual escalation %', escInput),
       field('Rent day *', rentDayInput, 'The day of the month the rent is due.')
     ]),
@@ -231,6 +232,104 @@ export function openRenewLease(lease, { onDone } = {}) {
       }
     ]
   });
+}
+
+/**
+ * Decide a lease's next yearly increase. The lease's % only suggests it:
+ * approve it at the suggested rent or another, or skip it this year. Until
+ * then the rent before it goes on being billed.
+ */
+export function openRentIncrease(lease, { onDone } = {}) {
+  const p = store.pendingIncrease(lease);
+  if (!p) { toast('No yearly increase is waiting on this lease.', 'info'); return null; }
+  const error = el('p', { class: 'form-error', hidden: true });
+  const passed = p.anniversary <= today();
+  const figure = () => round2(String(rentInput.value).replace(/,/g, ''));
+  const rentInput = el('input', { class: 'input', type: 'text', inputmode: 'decimal', value: p.suggested,
+                                  onInput: () => showChange() });
+  const change = el('small', { class: 'help' });
+  const showChange = () => {
+    const n = figure(), diff = round2(n - p.current);
+    change.textContent = !(n > 0) ? 'Enter the new monthly rent.'
+      : diff === 0 ? 'The same as now.'
+      : `${diff > 0 ? 'Up' : 'Down'} ${money(Math.abs(diff))} a month` +
+        (p.current ? ` (${Math.round(Math.abs(diff) / p.current * 1000) / 10}%)` : '');
+  };
+  showChange();
+  const note = el('input', { class: 'input', type: 'text', maxlength: 500,
+                             placeholder: 'Optional — e.g. agreed with the tenant on the phone' });
+
+  const send = async (e, close, decision) => {
+    error.hidden = true;
+    if (decision === 'Approved' && !(figure() > 0)) { error.hidden = false; error.textContent = 'Enter the new monthly rent.'; return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await store.act('decideIncrease', { lease_id: lease.id, anniversary: p.anniversary, decision,
+                                          new_rent: decision === 'Approved' ? figure() : '', note: note.value.trim() });
+      toast(decision === 'Approved' ? `Rent goes to ${money(figure())} from ${date(p.anniversary)}`
+                                    : `Increase skipped — rent stays ${money(p.current)}`, 'ok');
+      close();
+      onDone?.();
+    } catch (err) {
+      btn.disabled = false;
+      error.hidden = false; error.textContent = err.message;
+    }
+  };
+
+  return modal({
+    title: 'Yearly increase · ' + lease.id,
+    width: 560,
+    body: el('div', { class: 'stack' }, [
+      error,
+      el('p', { class: 'muted', text: `${store.label('leases', lease.id)} · ${store.label('units', lease.unit_id)}` }),
+      el('p', { text: `The lease's ${p.pct}% yearly increase is due from ${date(p.anniversary)}.` +
+                      (passed ? ' That day has passed, so the old rent is billed until you decide.' : '') }),
+      el('div', { class: 'form-grid' }, [
+        field('Rent now', el('input', { class: 'input', type: 'text', value: money(p.current), readonly: true, tabindex: -1 })),
+        field('New monthly rent', rentInput, change),
+        field('Note', note)
+      ]),
+      el('p', { class: 'muted small', text:
+        `Approve: rent periods from ${date(p.anniversary)} that are not billed yet use the new rent. ` +
+        'Invoices already raised do not change. ' +
+        `Skip: the rent stays ${money(p.current)}, and next year's increase is suggested on it.` })
+    ]),
+    actions: [
+      { label: 'Cancel' },
+      { label: 'Skip this year', onClick: (e, close) => send(e, close, 'Skipped') },
+      { label: 'Approve', variant: 'btn-primary', onClick: (e, close) => send(e, close, 'Approved') }
+    ]
+  });
+}
+
+/** The message that tells a tenant their rent changes, for WhatsApp. */
+export function increaseMessage(lease, rent, from, current) {
+  const tenant = store.byId('tenants', lease.tenant_id);
+  const org = store.settings.org_name;
+  return [
+    `Hello ${tenant?.full_name || ''},`.trim(), '',
+    `Your monthly rent for ${store.label('units', lease.unit_id)} will be ${money(rent)} from ${date(from)}` +
+      (current ? ` (now ${money(current)}).` : '.'),
+    org ? `— ${org}` : null
+  ].filter(l => l !== null).join('\n');
+}
+
+/** Take back a lease's latest increase decision: that anniversary waits for a decision again. */
+export async function undoRentIncrease(lease, x, { onDone } = {}) {
+  const ok = await confirmDialog({
+    title: 'Undo this decision?',
+    message: `The ${x.decision === 'Approved' ? 'increase to ' + money(x.new_rent) : 'skipped increase'} from ` +
+             `${date(x.anniversary)} goes back to waiting for a decision. Until it is decided again, ` +
+             'the rent before it is billed.',
+    confirmLabel: 'Undo', danger: false
+  });
+  if (!ok) return;
+  try {
+    await store.act('undoIncrease', { id: x.id });
+    toast('Decision undone', 'ok');
+    onDone?.();
+  } catch (err) { toast(err.message, 'danger'); }
 }
 
 export function leasesView(ctx = {}) {

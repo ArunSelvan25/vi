@@ -962,6 +962,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     const fees = feeHolder(c.lease_id) === w.key ? c.late_fees : [];
     const flags = [
       o.kind === 'backlog' ? badge('Backlog', 'warn') : null,
+      undecidedIncrease(c, o) ? badge('Increase not decided', 'warn') : null,
       o.final ? badge('Final bill', 'info') : null,
       fees.length ? badge(plural(fees.length, 'late fee') + ' to decide', 'warn') : null,
       o.payers ? badge(`Split · ${plural(o.payers.length, 'invoice')}`, 'info') : null
@@ -1159,6 +1160,15 @@ export async function openGenerateRent({ leaseId } = {}) {
     return item;
   }
 
+  /**
+   * The yearly increase waiting for a decision when it would apply to this
+   * period — a cycle in it starts on or after the anniversary — or null.
+   */
+  function undecidedIncrease(c, o) {
+    const p = c.increase_pending;
+    return p && (o.cycle_starts || []).some(start => start >= p.anniversary) ? p : null;
+  }
+
   /** How a rent figure is made up, in words. */
   function explainRent(c, o) {
     const lines = o.lines.map(l => el('div', { class: 'kv' }, [
@@ -1169,14 +1179,20 @@ export async function openGenerateRent({ leaseId } = {}) {
     ]));
     const partial = o.lines.some(l => l.month_days);
     const lease = store.byId('leases', c.lease_id);
-    const escalated = lease && Number(lease.escalation_pct) && o.lines.some(l => l.rent !== Number(lease.rent_amount));
+    // the latest increase approved by the period's last cycle, when it is what is charged
+    const lastStart = (o.cycle_starts || [o.start]).slice(-1)[0];
+    const approved = lease ? store.increasesOf(lease).filter(x => x.decision === 'Approved' && x.anniversary <= lastStart).pop() : null;
+    const raised = approved && o.lines.some(l => l.rent === Number(approved.new_rent) && l.rent !== Number(lease.rent_amount));
+    const undecided = undecidedIncrease(c, o);
     const graceText = c.late_fee ? ` A late fee of ${money(c.late_fee)} can be charged from ${plural(c.grace_days, 'day')} after the due date (or after the day it is issued, if later).` : '';
     return el('div', { class: 'rr-explain' }, [
       ...lines,
       el('p', { class: 'muted small', text:
         (partial ? 'A part month is charged day by day: each calendar month at the monthly rent divided by its own number of days. ' : '') +
         (o.cycles > 1 ? `${o.cycles} months are billed together (${c.frequency}). ` : '') +
-        (escalated ? `The rent includes the ${lease.escalation_pct}% yearly increase. ` : '') +
+        (raised ? `The rent includes the increase to ${money(approved.new_rent)} approved from ${date(approved.anniversary)}. ` : '') +
+        (undecided ? `The ${undecided.pct}% yearly increase from ${date(undecided.anniversary)} is not decided, so ` +
+                     `${money(undecided.current)} is charged. To charge the increase, approve it on the lease page or the dashboard first. ` : '') +
         `Due ${date(o.due)}, the rent day.` + graceText })
     ]);
   }
@@ -1390,7 +1406,7 @@ export async function openGenerateRent({ leaseId } = {}) {
     if (res.created.length) {
       body.append(el('ul', { class: 'rr-result-list' }, res.created.map(inv => {
         const tenant = store.byId('tenants', inv.tenant_id);
-        const wa = issued && tenant?.phone ? whatsappLink(tenant.phone, invoiceMessage(inv), store.settings.whatsapp_country_code || '91') : '';
+        const wa = issued && tenant?.phone ? whatsappLink(tenant.phone, invoiceMessage(inv, inv.items), store.settings.whatsapp_country_code || '91') : '';
         return el('li', { class: 'rr-result-row' }, [
           el('span', { class: 'rr-lease-who' }, [
             el('a', { href: '#/invoices/' + encodeURIComponent(inv.id), text: inv.id, onClick: () => close() }),

@@ -74,6 +74,10 @@ export const TABLES = {
   RentOffline: { sql: 'rent_offline', prefix: 'RNO', cols: {
     id: req, lease_id: text, period_start: date, period_end: date, reason: req, created_by: text, ...STAMPS } },
 
+  RentIncreases: { sql: 'rent_increases', prefix: 'RIN', cols: {
+    id: req, lease_id: text, anniversary: date, decision: req, new_rent: num, note: text, created_by: text,
+    ...STAMPS } },
+
   Payments: { sql: 'payments', prefix: 'PAY', cols: {
     id: req, invoice_id: text, lease_id: text, tenant_id: text, property_id: text, payment_date: date,
     amount: num, method: text, reference: text, received_by: text, notes: text, ...STAMPS } },

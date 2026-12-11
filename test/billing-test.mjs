@@ -6,7 +6,7 @@
  * (docs/RENT_GENERATION.md), run against a fixed "today".
  */
 import { monthsBetween, round2, parseDate, validRentDay, lateFeeFrom } from '../supabase/functions/api/backend.js';
-import { rentPeriods, joinFirstStub, rentOn, unbilledGaps } from '../supabase/functions/api/rent.js';
+import { rentPeriods, joinFirstStub, rentOn, unbilledGaps, pendingIncrease, anniversaryOf } from '../supabase/functions/api/rent.js';
 
 let pass = 0, fail = 0;
 /** Compare only the keys the expectation names, so added detail is not a failure. */
@@ -118,13 +118,41 @@ const asOf = '2026-09-25';
      [['backlog', '2026-08-05', '2026-08-10', '2026-08-10', 5806.45], ['current', '2026-08-11', '2026-09-10', '2026-09-10', 30000],
       ['future', '2026-09-11', '2026-10-10', '2026-10-10', 30000]]);
 }
+console.log('\n— yearly increases wait for approval —');
 {
-  const ps = rentPeriods(L({ start_date: '2025-09-11', escalation_pct: 5 }), { asOf: '2026-10-02',
-    billed: [{ start: '2025-09-11', end: '2026-08-10' }] });
-  eq('escalation: a cycle starting on or after the anniversary is at the raised rent',
-     ps.map(p => [p.start, p.amount]), [['2026-08-11', 30000], ['2026-09-11', 31500], ['2026-10-11', 31500]]);
-  eq('rentOn matches the rent in force', [rentOn(L({ start_date: '2025-09-11', escalation_pct: 5 }), '2026-09-10'),
-                                          rentOn(L({ start_date: '2025-09-11', escalation_pct: 5 }), '2026-09-11')], [30000, 31500]);
+  const lease = (increases) => L({ start_date: '2025-09-11', escalation_pct: 5, _increases: increases });
+  const periodsOf = (l) => rentPeriods(l, { asOf: '2026-10-02', billed: [{ start: '2025-09-11', end: '2026-08-10' }] })
+    .map(p => [p.start, p.amount]);
+  eq('not decided: the anniversary passes and the rent stays',
+     periodsOf(lease([])), [['2026-08-11', 30000], ['2026-09-11', 30000], ['2026-10-11', 30000]]);
+  eq('approved: a cycle starting on or after the anniversary is at the approved rent',
+     periodsOf(lease([{ anniversary: '2026-09-11', decision: 'Approved', new_rent: 31500 }])),
+     [['2026-08-11', 30000], ['2026-09-11', 31500], ['2026-10-11', 31500]]);
+  eq('approved at another amount: that amount is billed',
+     periodsOf(lease([{ anniversary: '2026-09-11', decision: 'Approved', new_rent: 30750 }])).map(x => x[1]),
+     [30000, 30750, 30750]);
+  eq('skipped: the rent stays', periodsOf(lease([{ anniversary: '2026-09-11', decision: 'Skipped', new_rent: null }])).map(x => x[1]),
+     [30000, 30000, 30000]);
+  const approved = lease([{ anniversary: '2026-09-11', decision: 'Approved', new_rent: 31500 }]);
+  eq('rentOn: the day before and the day of the anniversary', [rentOn(approved, '2026-09-10'), rentOn(approved, '2026-09-11')],
+     [30000, 31500]);
+
+  eq('pending: the first anniversary, suggested at the lease %', pendingIncrease(lease([])),
+     { anniversary: '2026-09-11', current: 30000, suggested: 31500, pct: 5 });
+  eq('after an approval: next year, suggested on the approved rent',
+     pendingIncrease(lease([{ anniversary: '2026-09-11', decision: 'Approved', new_rent: 30750 }])),
+     { anniversary: '2027-09-11', current: 30750, suggested: 32287.5 });
+  eq('after a skip: next year, suggested on the unraised rent',
+     pendingIncrease(lease([{ anniversary: '2026-09-11', decision: 'Skipped', new_rent: null }])),
+     { anniversary: '2027-09-11', current: 30000, suggested: 31500 });
+  eq('no % on the lease: nothing to decide', pendingIncrease(L({ start_date: '2025-09-11', escalation_pct: 0 })), null);
+  eq('an anniversary after the lease ends: nothing to decide',
+     pendingIncrease(L({ start_date: '2025-09-11', end_date: '2026-09-10', escalation_pct: 5 })), null);
+  eq('the anniversary on the last day of the lease still counts',
+     pendingIncrease(L({ start_date: '2025-09-11', end_date: '2026-09-11', escalation_pct: 5 }))?.anniversary, '2026-09-11');
+  const leap = anniversaryOf({ start_date: '2024-02-29' }, 1);
+  eq('a 29 February start: the anniversary is 1 March in other years',
+     [leap.getMonth() + 1, leap.getDate(), anniversaryOf({ start_date: '2024-02-29' }, 4).getDate()], [3, 1, 29]);
 }
 eq('no rent day, no periods', rentPeriods(L({ start_date: '2026-01-01', rent_day: '' }), { asOf }), []);
 eq('gaps: a fully billed ended lease has none',

@@ -56,8 +56,17 @@ function invoiceActions() {
     {
       label: 'Share on WhatsApp', icon: 'whatsapp',
       visible: (row) => !!tenantOf(row)?.phone && row.status !== 'Draft',
-      onClick: (row) => window.open(whatsappLink(tenantOf(row).phone, invoiceMessage(invoiceOf(row)), country()),
-                                    '_blank', 'noopener')
+      onClick: async (row) => {
+        // The tab opens now, while the tap still counts as one, or a pop-up
+        // blocker would stop it; it goes to WhatsApp once the lines are in.
+        const tab = window.open('', '_blank');
+        let items = [];
+        try { items = (await store.detail('invoices', row.id)).items || []; }
+        catch (err) { /* the total alone still says what is owed */ }
+        const href = whatsappLink(tenantOf(row).phone, invoiceMessage(invoiceOf(row), items), country());
+        if (tab) { tab.opener = null; tab.location.href = href; }
+        else window.open(href, '_blank', 'noopener');
+      }
     },
     {
       label: 'Void', icon: 'ban', danger: true,

@@ -213,6 +213,25 @@ await step('arrears + expiring lists populate', async () => {
   if (!/Anita Rao|Karthik Menon/.test(text)) throw new Error('no tenant appears in attention lists');
 });
 
+/** The text a wa.me link would send. */
+const waText = (href) => decodeURIComponent(String(href).split('?text=')[1] || '');
+
+await step('each tenant in arrears links to their page and has a WhatsApp reminder of the balance', async () => {
+  await go('dashboard', 'Dashboard');
+  const row = await page.evaluate(() => {
+    const panel = [...document.querySelectorAll('.panel')].find(p => /Rent arrears/.test(p.querySelector('h3')?.textContent));
+    const link = panel?.querySelector('.ranked-link');
+    const wa = panel?.querySelector('.ranked-end a.icon-btn');
+    return link ? { href: link.getAttribute('href'), name: link.textContent, wa: wa?.getAttribute('href') } : null;
+  });
+  if (!row) throw new Error('no linked name in Rent arrears: ' + await page.$eval('#main .view', v => v.textContent.slice(0, 600)));
+  if (!/^#\/tenants\/TNT-/.test(row.href)) throw new Error('the name links to ' + row.href);
+  if (!/Your balance with .* is ₹/.test(waText(row.wa))) throw new Error('reminder text: ' + waText(row.wa));
+  await page.evaluate(h => { location.hash = h; }, row.href);
+  await page.waitForFunction(n => document.querySelector('#main .view h1')?.textContent.includes(n), { timeout: 5000 }, row.name);
+});
+
+
 console.log('\n— optional features —');
 /** Switch an optional feature on or off, as Settings does. */
 const setFeature = (key, on) => page.evaluate(async (k, v) => {
@@ -1530,6 +1549,73 @@ await step('mobile layout hides the sidebar', async () => {
   const burger = await page.evaluate(() => !!document.querySelector('.only-mobile'));
   if (!burger) throw new Error('no menu button on mobile');
   await page.setViewport({ width: 1400, height: 950 });
+});
+
+console.log('\n— arrears, yearly increases and WhatsApp messages —');
+/** Call the API as the signed-in user, the way the app does. */
+const callApi = (action, payload) => page.evaluate(async (a, p) => {
+  const res = await fetch('/api', { method: 'POST', body: JSON.stringify({ action: a, token: localStorage.getItem('vipm.token'), payload: p }) });
+  return res.json();
+}, action, payload);
+
+await step('the WhatsApp invoice message lists its charges', async () => {
+  await go('invoices/INV-00002', 'INV-00002');
+  const href = await page.$eval('a[href^="https://wa.me/"]', a => a.getAttribute('href'));
+  const text = waText(href);
+  if (!/Rent · last month: ₹28,000/.test(text) || !/Late fee · payment overdue: ₹500/.test(text)) {
+    throw new Error('message:\n' + text);
+  }
+});
+
+await step('a yearly increase waits on the dashboard until approved, and can be undone', async () => {
+  const d = new Date(); d.setFullYear(d.getFullYear() - 1); d.setDate(d.getDate() - 3);
+  const e = new Date(); e.setFullYear(e.getFullYear() + 1);
+  const iso = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  const made = await callApi('create', { table: 'Leases', data: {
+    property_id: 'PRP-00001', unit_id: 'UNT-00002', tenant_id: 'TNT-00002', start_date: iso(d), end_date: iso(e),
+    rent_amount: 40000, rent_day: 10, escalation_pct: 5 } });
+  if (!made.ok) throw new Error('lease: ' + made.error);
+  const leaseId = made.data.row.id;
+  await page.reload({ waitUntil: 'networkidle0' });
+  await go('dashboard', 'Dashboard');
+
+  const rowText = () => page.evaluate(() => {
+    const panel = [...document.querySelectorAll('.panel')].find(p => /^Rent increases/.test(p.querySelector('h3')?.textContent));
+    return [...(panel?.querySelectorAll('.list-row') || [])].map(r => r.textContent).find(t => /A-102/.test(t)) || '';
+  });
+  const before = await rowText();
+  if (!/Not decided/.test(before) || !/₹40,000 → ₹42,000 suggested/.test(before)) throw new Error('dashboard row: ' + before);
+
+  await page.evaluate(() => {
+    const panel = [...document.querySelectorAll('.panel')].find(p => /^Rent increases/.test(p.querySelector('h3')?.textContent));
+    const row = [...panel.querySelectorAll('.list-row')].find(r => /A-102/.test(r.textContent));
+    [...row.querySelectorAll('button')].find(b => /Decide/.test(b.textContent)).click();
+  });
+  await page.waitForSelector('.modal-body input[inputmode=decimal]', { timeout: 5000 })
+    .catch(async () => { throw new Error('no dialog: ' + await page.$eval('body', v => v.textContent.slice(0, 300))); });
+  const prefilled = await page.$eval('.modal-body input[inputmode=decimal]', i => i.value);
+  if (prefilled !== '42000') throw new Error('prefilled ' + prefilled);
+  await page.$eval('.modal-body input[inputmode=decimal]', i => { i.value = ''; });
+  await page.type('.modal-body input[inputmode=decimal]', '41000');
+  await page.evaluate(() => [...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === 'Approve').click());
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 5000 })
+    .catch(async () => { throw new Error('dialog stayed open: ' + await page.$eval('.modal-body', v => v.textContent.slice(0, 300))); });
+  if (/A-102/.test(await rowText())) throw new Error('still listed after approving: ' + await rowText());
+
+  await go('leases/' + leaseId, '').catch(async (e) => { throw new Error('lease page: ' + await page.$eval('#main', v => v.textContent.slice(0, 300))); });
+  const page1 = await page.$eval('#main .view', v => v.textContent);
+  if (!/Rentnow₹41,000/.test(page1.replace(/\s+/g, ''))) throw new Error('rent now is not 41,000');
+  if (!/Yearly increases/.test(page1)) throw new Error('no history of increases on the lease');
+
+  await page.evaluate(() => [...document.querySelectorAll('#main .btn')].find(b => b.textContent.trim() === 'Undo').click());
+  await page.waitForSelector('.modal-foot', { timeout: 5000 });
+  await page.evaluate(() => [...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === 'Undo').click());
+  // the page is drawn again after the undo: wait for the restored rent itself, not just for the dialog to go
+  await page.waitForFunction(() => !document.querySelector('.backdrop') &&
+    /Rentnow₹40,000/.test((document.querySelector('#main .view')?.textContent || '').replace(/\s+/g, '')), { timeout: 5000 })
+    .catch(async () => { throw new Error('after undo the rent is not back to 40,000: ' +
+      (await page.$eval('#main .view', v => v.textContent)).replace(/\s+/g, ' ').slice(0, 300)); });
+  if (/Yearly increases/.test(await page.$eval('#main .view', v => v.textContent))) throw new Error('the undone decision is still listed');
 });
 
 await browser.close();

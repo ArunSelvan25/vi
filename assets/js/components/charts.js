@@ -142,8 +142,13 @@ export function rankedBars(items, { formatter = money } = {}) {
   return el('ul', { class: 'ranked' }, items.map(i =>
     el('li', {}, [
       el('div', { class: 'ranked-head' }, [
-        el('span', { class: 'ranked-label', text: i.label }),
-        el('span', { class: 'ranked-value', text: formatter(i.value) })
+        // `href` makes the label a link to the record; `action` adds a button after the figure
+        i.href ? el('a', { class: 'ranked-label ranked-link', href: i.href, text: i.label })
+               : el('span', { class: 'ranked-label', text: i.label }),
+        el('span', { class: 'ranked-end' }, [
+          el('span', { class: 'ranked-value', text: formatter(i.value) }),
+          i.action || null
+        ])
       ]),
       el('div', { class: 'ranked-track' }, [
         el('div', { class: 'ranked-fill' + (i.tone ? ' tone-' + i.tone : ''),

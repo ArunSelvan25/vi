@@ -190,7 +190,7 @@ export const entities = {
         help: 'Days after the due date before a late fee can be charged. For an invoice raised after its due date, '
             + 'they count from the day it was issued.' },
       { key: 'escalation_pct', label: 'Annual escalation %', type: 'number',
-        help: 'Rent increases by this % on each lease anniversary' },
+        help: 'Suggested on each lease anniversary. The rent goes up only when you approve it, from the dashboard or the lease page.' },
       { key: 'gst_rate', label: 'GST on rent %', type: 'number', advanced: true, feature: 'gst',
         help: 'Usually 18 for commercial property and 0 for a home. Added to every rent invoice and late fee.' },
       { key: 'status', label: 'Status', type: 'select', table: true, advanced: true,

@@ -49,8 +49,12 @@ is ever left half-saved and two people can never overwrite each other's work.
   invoices are voided, never deleted, and their numbers never reused; GST with
   CGST/SGST/IGST and printed tax invoices.
 - **Move-out and renewal** — settle a deposit against arrears and deductions in
-  one step; renew a lease with the escalated rent and the deposit carried over.
-- **Tenant-friendly** — statements, receipts, WhatsApp sharing and UPI payment links.
+  one step; renew a lease with the deposit carried over.
+- **Rent increases only when you approve them** — a lease's yearly % is
+  suggested on each anniversary; approve it (at that rent or another) or skip
+  it, from the dashboard or the lease page.
+- **Tenant-friendly** — statements, receipts, WhatsApp sharing (an invoice's
+  message lists each charge) and UPI payment links.
 - **Reports** — per-property P&L with gross yield, arrears ageing, collection
   rate, CSV export.
 - **Roles enforced on the server** — viewer / manager / admin, with sign-in

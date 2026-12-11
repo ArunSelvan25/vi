@@ -1536,10 +1536,15 @@ await probe('changing the deposit re-prices its invoice, but never below what wa
 });
 
 console.log('\n— renewing a lease —');
-await probe('a renewal starts the day after, at the escalated rent, and carries the deposit once', async () => {
+await probe('a renewal starts the day after, at the approved rent, and carries the deposit once', async () => {
   const Y = Number(new Date().toISOString().slice(0, 4));
   const { box, c, lease } = await billedLease({ start_date: (Y - 2) + '-01-01', end_date: shift(box_today_minus(0), 20),
                                           escalation_pct: 10, deposit_amount: 30000, deposit_status: 'Held' });
+  // both anniversaries so far approved at the lease's 10%
+  for (const rent of [11000, 12100]) {
+    const d = await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: rent });
+    if (!d.ok) return 'approving ' + rent + ': ' + d.error;
+  }
   if ((await c('renewLease', { id: lease.id, start_date: shift(box_today_minus(0), 5), end_date: (Y + 2) + '-12-31' })).ok) {
     return 'a renewal overlapping the current lease was accepted';
   }
@@ -1558,11 +1563,109 @@ await probe('a renewal starts the day after, at the escalated rent, and carries 
   return problems.length ? problems.join('; ') : null;
 });
 
-await probe('the rent roll uses the rent in force after escalation', async () => {
+console.log('\n— yearly increases wait for approval —');
+/** A 10%-a-year lease two and a half years old, so two anniversaries have passed. */
+async function escalatingLease(extra = {}) {
   const Y = Number(new Date().toISOString().slice(0, 4));
-  const { c } = await billedLease({ start_date: (Y - 2) + '-01-01', end_date: (Y + 2) + '-12-31', escalation_pct: 10 });
-  const roll = (await c('stats', {})).data.monthly_rent_roll;
-  return roll === 12100 ? null : 'rent roll ' + roll + ', expected 12100';
+  return billedLease({ start_date: (Y - 2) + '-06-01', end_date: (Y + 2) + '-12-31', escalation_pct: 10, ...extra });
+}
+const rentRoll = async (c) => (await c('stats', {})).data.monthly_rent_roll;
+const increasesOf = async (box, leaseId) => (await box.readTable('RentIncreases'))
+  .filter(x => x.lease_id === leaseId).sort((a, b) => String(a.anniversary).localeCompare(String(b.anniversary)));
+
+await probe('an increase is never applied without approval: the rent roll and a renewal stay at the lease rent', async () => {
+  const Y = Number(new Date().toISOString().slice(0, 4));
+  const { c, lease } = await billedLease({ start_date: (Y - 2) + '-01-01', end_date: shift(box_today_minus(0), 20),
+                                           escalation_pct: 10 });
+  const problems = [];
+  if (await rentRoll(c) !== 10000) problems.push('rent roll ' + await rentRoll(c));
+  const r = await c('renewLease', { id: lease.id, end_date: (Y + 2) + '-12-31' });
+  if (!r.ok) return r.error;
+  if (Number(r.data.lease.rent_amount) !== 10000) problems.push('renewed at ' + r.data.lease.rent_amount);
+  return problems.length ? problems.join('; ') : null;
+});
+
+await probe('approved in order, each increase raises the rent in force; a skip keeps it', async () => {
+  const { box, c, lease } = await escalatingLease();
+  const problems = [];
+  let d = await c('decideIncrease', { lease_id: lease.id, decision: 'Skipped', note: 'kept for a good tenant' });
+  if (!d.ok) return 'skip: ' + d.error;
+  if (await rentRoll(c) !== 10000) problems.push('after the skip the rent roll is ' + await rentRoll(c));
+  d = await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 10500 });
+  if (!d.ok) return 'approve: ' + d.error;
+  if (await rentRoll(c) !== 10500) problems.push('after approving 10500 the rent roll is ' + await rentRoll(c));
+  const rows = await increasesOf(box, lease.id);
+  if (rows.map(x => x.decision).join() !== 'Skipped,Approved') problems.push('rows ' + rows.map(x => x.decision).join());
+  if (rows[0].note !== 'kept for a good tenant') problems.push('note not kept');
+  const leaseRow = (await c('bootstrap', { lean: true })).data.leases.find(l => l.id === lease.id);
+  if ((leaseRow._increases || []).length !== 2) problems.push('the browser is not sent the decisions');
+  const logged = (await box.readTable('ActivityLog')).filter(x => /^increase-/.test(x.action)).map(x => x.action);
+  if (logged.join() !== 'increase-skipped,increase-approved') problems.push('logged ' + logged.join());
+  return problems.length ? problems.join('; ') : null;
+});
+
+await probe('only the next anniversary can be decided, an approval needs a rent, and nothing is left to decide at the end', async () => {
+  const Y = Number(new Date().toISOString().slice(0, 4));
+  const { c, lease } = await escalatingLease();
+  const problems = [];
+  if ((await c('decideIncrease', { lease_id: lease.id, anniversary: (Y - 1) + '-07-01', decision: 'Approved', new_rent: 11000 })).ok) {
+    problems.push('an anniversary that is not the next one was decided');
+  }
+  if ((await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 0 })).ok) problems.push('approved at 0');
+  if ((await c('decideIncrease', { lease_id: lease.id, decision: 'Maybe' })).ok) problems.push('an unknown decision was saved');
+  const none = await billedLease({ escalation_pct: 0 });
+  if ((await none.c('decideIncrease', { lease_id: none.lease.id, decision: 'Skipped' })).ok) problems.push('decided on a lease with no %');
+  return problems.length ? problems.join('; ') : null;
+});
+
+await probe('a viewer cannot decide, and decisions cannot be written as plain rows', async () => {
+  const { box, c, admin, lease } = await escalatingLease();
+  await c('createUser', { name: 'V', phone: '9000000077', role: 'viewer', password: 'viewer-pass-1234' });
+  const viewer = (await box.handle('login', { phone: '9000000077', password: 'viewer-pass-1234' }, '')).data.token;
+  const problems = [];
+  if ((await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 11000 }, viewer)).ok) problems.push('a viewer approved');
+  if ((await c('create', { table: 'RentIncreases', data: { lease_id: lease.id, anniversary: '2020-01-01', decision: 'Approved', new_rent: 99999 } })).ok) {
+    problems.push('a plain create was accepted');
+  }
+  return problems.length ? problems.join('; ') : null;
+});
+
+await probe('undo takes back only the latest decision, and not once rent from that anniversary is billed', async () => {
+  const { box, c, lease, tenant } = await escalatingLease();
+  await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 11000 });
+  await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 12100 });
+  const [first, second] = await increasesOf(box, lease.id);
+  const problems = [];
+  if ((await c('undoIncrease', { id: first.id })).ok) problems.push('an earlier decision was undone');
+  // rent from the second anniversary on, already invoiced
+  const inv = (await c('create', { table: 'Invoices', data: {
+    lease_id: lease.id, tenant_id: tenant.id, type: 'Rent', period_start: second.anniversary,
+    period_end: shift(second.anniversary, 29), due_date: shift(second.anniversary, 29), amount: 12100, total: 12100 } })).data.row;
+  const refused = await c('undoIncrease', { id: second.id });
+  if (refused.ok) problems.push('undone with ' + inv.id + ' billed');
+  else if (!refused.error.includes(inv.id)) problems.push('the refusal does not name the invoice: ' + refused.error);
+  await c('voidInvoice', { id: inv.id, reason: 'wrong rent' });
+  const undone = await c('undoIncrease', { id: second.id });
+  if (!undone.ok) problems.push('still refused after voiding: ' + undone.error);
+  if (await rentRoll(c) !== 11000) problems.push('rent roll ' + await rentRoll(c) + ' after undoing');
+  return problems.length ? problems.join('; ') : null;
+});
+
+await probe('Generate rent bills the old rent, with a note, until the increase is decided', async () => {
+  const { c, lease } = await escalatingLease();
+  const cand = async () => (await c('rentCandidates', {})).data.leases.find(x => x.lease_id === lease.id);
+  const before = await cand();
+  const pending = before.increase_pending;
+  if (!pending || pending.suggested !== 11000) return 'no undecided increase on the lease: ' + JSON.stringify(pending);
+  const after = (list) => list.filter(p => p.cycle_starts.some(st => st >= pending.anniversary));
+  const late = after(before.periods);
+  if (!late.length) return 'no period after the anniversary is offered';
+  if (late.some(p => p.lines.some(l => l.rent !== 10000))) return 'billed at ' + late[0].lines[0].rent + ' before approval';
+  await c('decideIncrease', { lease_id: lease.id, decision: 'Approved', new_rent: 11000 });
+  const now = await cand();
+  const raised = now.periods.filter(p => p.cycle_starts[0] >= pending.anniversary && p.cycle_starts[0] < shift(pending.anniversary, 300));
+  if (!raised.length || raised.some(p => p.lines.some(l => l.rent !== 11000))) return 'after approval: ' + JSON.stringify(raised[0]?.lines);
+  return now.increase_pending && now.increase_pending.anniversary === pending.anniversary ? 'still marked undecided' : null;
 });
 
 console.log('\n— reminders keep to a schedule —');

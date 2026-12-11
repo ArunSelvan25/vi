@@ -5,7 +5,12 @@
  *
  * Dates are built relative to today, so the checks hold whichever day they run.
  */
+import fs from 'fs';
+import postgres from 'postgres';
 import { bootedSandbox, closeAll } from './pg-harness.mjs';
+import { todayIn } from '../supabase/functions/api/backend.js';
+import { rentOn, pendingIncrease, day } from '../supabase/functions/api/rent.js';
+import { PG_TYPES } from '../supabase/functions/api/schema.js';
 
 let failures = 0, passed = 0;
 const check = async (name, fn) => {
@@ -358,6 +363,92 @@ await check('a viewer cannot see or generate rent', async () => {
 async function bootedAdmin(box) {
   return (await box.handle('login', { phone: '9000000001', password: 'correct-horse' }, '')).data.token;
 }
+
+console.log('\n— switching over: increases already applied count as approved —');
+/**
+ * The rule before increases needed approval: the lease rent compounded on
+ * every anniversary, in force from it. Kept here to check the switch-over
+ * against it.
+ */
+function oldRentOn(lease, onDate) {
+  const base = Number(lease.rent_amount) || 0, pct = Number(lease.escalation_pct) || 0;
+  const start = day(lease.start_date), at = day(onDate);
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  if (!pct || !start || !at || at < start) return round2(base);
+  const months = (at.getFullYear() - start.getFullYear()) * 12 + (at.getMonth() - start.getMonth()) -
+                 (at.getDate() < start.getDate() ? 1 : 0);
+  return round2(base * Math.pow(1 + pct / 100, Math.floor(Math.max(0, months) / 12)));
+}
+
+await check('leases running at the switch-over keep the rent the old rule gave them, to the paisa, on every day so far', async () => {
+  const server = new URL(process.env.TEST_DATABASE_URL || 'postgres://postgres:pw@localhost:55432/postgres');
+  const admin = postgres(server.toString(), { max: 1, onnotice: () => {} });
+  const name = `vipm_t_${process.pid}_switch`;
+  await admin.unsafe(`drop database if exists ${name} with (force)`);
+  await admin.unsafe(`create database ${name}`);
+  const at = new URL(server); at.pathname = '/' + name;
+  const sql = postgres(at.toString(), { max: 1, onnotice: () => {}, types: PG_TYPES });
+  try {
+    // every migration before the switch-over, then leases as they stood, then the switch-over itself
+    const dir = new URL('../supabase/migrations/', import.meta.url);
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.sql')).sort();
+    const switchOver = files.find(f => /rent_increases/.test(f));
+    for (const f of files.filter(f => f < switchOver)) await sql.unsafe(fs.readFileSync(new URL(f, dir), 'utf8'));
+
+    const today = todayIn('Asia/Kolkata');
+    const [Y, M, D] = today.split('-').map(Number);
+    const ago = (years, days = 0) => iso(new Date(Y - years, M - 1, D + days));
+    const starts = [ago(1), ago(1, 1), ago(1, -1), ago(2, 17), ago(3, -40), ago(5, 3), ago(6), '2024-02-29'];
+    const rents = [10000, 12250, 15002, 20002, 18500, 33333, 7777.77];
+    const pcts = [2.5, 3, 5, 6.25, 7.5, 8, 10, 12, 15];
+    const leases = [];
+    let n = 0;
+    for (const start_date of starts) for (const rent_amount of rents) for (const escalation_pct of pcts) {
+      n++;
+      // every third lease ended a year and a half in, so its later anniversaries fall outside its term
+      const end = n % 3 === 0 ? iso(new Date(day(start_date).getFullYear() + 1, day(start_date).getMonth() + 6, 1)) : null;
+      leases.push({ id: 'LSE-' + String(n).padStart(5, '0'), property_id: 'PRP-00001', unit_id: 'UNT-' + String(n).padStart(5, '0'),
+                    tenant_id: 'TNT-00001', start_date, end_date: end, rent_amount, escalation_pct, rent_day: 10,
+                    status: end && end < today ? 'Expired' : 'Active' });
+    }
+    leases.push({ id: 'LSE-90001', property_id: 'PRP-00001', unit_id: 'UNT-90001', tenant_id: 'TNT-00001',
+                  start_date: ago(3), end_date: null, rent_amount: 15000, escalation_pct: 0, rent_day: 10, status: 'Active' });
+    await sql`insert into properties (id, name) values ('PRP-00001', 'Sunrise')`;
+    await sql`insert into tenants (id, full_name) values ('TNT-00001', 'Anita Rao')`;
+    await sql`insert into units ${sql(leases.map(l => ({ id: l.unit_id, property_id: 'PRP-00001', unit_number: l.unit_id })))}`;
+    await sql`insert into leases ${sql(leases, 'id', 'property_id', 'unit_id', 'tenant_id', 'start_date', 'end_date',
+                                       'rent_amount', 'escalation_pct', 'rent_day', 'status')}`;
+
+    await sql.unsafe(fs.readFileSync(new URL(switchOver, dir), 'utf8'));
+    const rows = await sql`select lease_id, anniversary, decision, new_rent from rent_increases`;
+    const by = {};
+    rows.forEach(x => (by[x.lease_id] = by[x.lease_id] || []).push(x));
+
+    const wrong = [];
+    for (const l of leases) {
+      const lease = { ...l, _increases: by[l.id] || [] };
+      // every day an increase took effect, the day before it, and today
+      const days = [today, ...lease._increases.flatMap(x => [x.anniversary, iso(new Date(day(x.anniversary) - 86400000))])];
+      for (const d of days) {
+        if (l.end_date && d > l.end_date) continue;
+        if (rentOn(lease, d) !== oldRentOn(l, d)) wrong.push(`${l.id} (${l.rent_amount} at ${l.escalation_pct}% from ${l.start_date}) on ${d}: ${rentOn(lease, d)}, was ${oldRentOn(l, d)}`);
+      }
+      if (lease._increases.some(x => x.anniversary > today)) wrong.push(l.id + ': an anniversary after today was approved');
+      if (l.end_date && lease._increases.some(x => x.anniversary > l.end_date)) wrong.push(l.id + ': an anniversary after it ended was approved');
+      // nothing passed is left waiting: the next increase to decide is after today
+      const next = pendingIncrease(lease);
+      if (next && next.anniversary <= today) wrong.push(l.id + ': ' + next.anniversary + ' still waits for a decision');
+    }
+    assert(!(by['LSE-90001'] || []).length, 'a lease with no % got increases');
+    assert(rows.some(x => x.anniversary === today), 'no lease had its anniversary today — the case is not covered');
+    assert(rows.every(x => x.decision === 'Approved'), 'not every row is an approval');
+    assert(!wrong.length, wrong.length + ' differences, first: ' + wrong.slice(0, 3).join(' | '));
+  } finally {
+    await sql.end({ timeout: 1 });
+    await admin.unsafe(`drop database if exists ${name} with (force)`);
+    await admin.end({ timeout: 1 });
+  }
+});
 
 await closeAll();
 console.log('\n' + '─'.repeat(56));

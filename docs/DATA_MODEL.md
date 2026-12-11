@@ -16,6 +16,7 @@ mean and the rules that keep them consistent.
 | `invoices` | What is owed. Amounts, paid and balance are derived from the lines and payments |
 | `invoice_items` | The lines of an invoice: rent, electricity (EB), water, late fee … |
 | `rent_offline` | Rent periods marked as billed outside the app, with the reason |
+| `rent_increases` | Each lease anniversary's yearly increase: approved (at what rent) or skipped |
 | `payments` | Money received, always against an invoice |
 | `maintenance` | Repair tickets |
 | `expenses` | Money spent on a property |
@@ -44,6 +45,9 @@ and "today" is measured in the `APP_TIMEZONE` of the API.
 - `grace_days` — the days after an invoice's due date (or its issue date, if
   later) before a late fee can be charged.
 - `gst_rate` — GST % added to rent invoices and late fees on this lease.
+- `escalation_pct` — the yearly increase *suggested* on each anniversary of
+  `start_date`. The rent goes up only when an increase is approved
+  (`rent_increases`); `rent_amount` stays the starting rent.
 - `renewed_from` — the lease this one renews.
 - `split_bills` — on: each rent period is billed as one invoice per payer, for
   their share (`lease_splits`). Off (the default): the primary tenant is billed
@@ -86,6 +90,16 @@ form and *Update shares*. See [RENT_GENERATION.md](RENT_GENERATION.md#split-bill
 - `rent_offline` — `period_start` / `period_end`, the `reason`, and who marked
   it. Not money: never income, never owed. Deleting a row (Undo) offers the
   period again. Written only through Generate rent.
+- `rent_increases` — one row per lease anniversary that has been decided, in
+  order: `decision` Approved (with `new_rent`, the monthly rent from
+  `anniversary` on) or Skipped (no `new_rent`), an optional `note`, and who
+  decided. The rent in force on a day is the latest approved `new_rent` on or
+  before it, else the lease's `rent_amount`. An anniversary with no row has
+  not been decided: the rent before it goes on being billed. Deleting the
+  latest row (Undo) puts it back to waiting. Written only through *Decide* on
+  the dashboard or the lease page. Rows with `created_by` = `system` were
+  written when this table was added: the increases the old automatic rule had
+  already applied, so no rent changed.
 - `invoice_items.late_fee_for` — on a late-fee line, the overdue invoice it is
   charged for. An overdue invoice is charged once at most.
 - `invoices.late_fee_waived` — the reason its late fee was waived for good;

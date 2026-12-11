@@ -476,15 +476,74 @@ export const store = {
              refunded: Number(d.refunded || 0), held: Number(d.held || 0) };
   },
 
-  /** The monthly rent in force on a date, escalation compounded — mirrors currentMonthlyRent in the backend. */
+  /** A lease's yearly increase decisions, earliest first (worked out by the server). */
+  increasesOf(lease) {
+    return ((lease && lease._increases) || []).slice()
+      .sort((a, b) => String(a.anniversary).localeCompare(String(b.anniversary)));
+  },
+
+  /**
+   * The monthly rent in force on a date: the lease rent, or the latest
+   * approved increase by then — mirrors rentOn in the backend's rent.js.
+   */
   currentRent(lease, on = isoDate()) {
-    const base = Number(lease.rent_amount || 0);
+    let rent = round2(lease.rent_amount);
+    const at = String(on).slice(0, 10);
+    for (const x of this.increasesOf(lease)) {
+      if (x.anniversary > at) break;
+      if (x.decision === 'Approved') rent = round2(x.new_rent);
+    }
+    return rent;
+  },
+
+  /**
+   * The next yearly increase waiting for the owner's decision, or null —
+   * mirrors pendingIncrease in rent.js: the first anniversary after the last
+   * one decided, within the term. { anniversary, current, suggested, pct }
+   */
+  pendingIncrease(lease) {
     const pct = Number(lease.escalation_pct || 0);
-    if (!pct || !lease.start_date || on < lease.start_date) return round2(base);
-    const s = new Date(lease.start_date + 'T00:00:00'), d = new Date(String(on).slice(0, 10) + 'T00:00:00');
-    let months = (d.getFullYear() - s.getFullYear()) * 12 + (d.getMonth() - s.getMonth());
-    if (d.getDate() < s.getDate()) months--;
-    return round2(base * Math.pow(1 + pct / 100, Math.floor(Math.max(0, months) / 12)));
+    if (!(pct > 0) || !lease.start_date) return null;
+    const decided = this.increasesOf(lease);
+    const last = decided.length ? decided[decided.length - 1].anniversary : '';
+    const [y, m, d] = String(lease.start_date).slice(0, 10).split('-').map(Number);
+    for (let k = 1; k <= 100; k++) {
+      // a 29 February start falls on 1 March in other years, as Date overflows
+      const at = isoDate(new Date(y + k, m - 1, d));
+      if (lease.end_date && at > lease.end_date) return null;
+      if (last && at <= last) continue;
+      const before = new Date(y + k, m - 1, d - 1);
+      const current = this.currentRent(lease, isoDate(before));
+      return { anniversary: at, current, suggested: round2(current * (1 + pct / 100)), pct };
+    }
+    return null;
+  },
+
+  /**
+   * Yearly increases worth seeing in the next `days`: on active leases, those
+   * waiting for a decision (including any already past their anniversary) and
+   * those approved that take effect after today.
+   * [{ lease, kind: 'pending'|'approved', anniversary, current, rent }]
+   */
+  rentIncreases(days = 30) {
+    const t = isoDate();
+    const limit = new Date(); limit.setDate(limit.getDate() + days);
+    const until = isoDate(limit);
+    const out = [];
+    for (const lease of this.leases) {
+      if (lease.status !== 'Active') continue;
+      const p = this.pendingIncrease(lease);
+      if (p && p.anniversary <= until) {
+        out.push({ lease, kind: 'pending', anniversary: p.anniversary, current: p.current, rent: p.suggested, pct: p.pct });
+      }
+      for (const x of this.increasesOf(lease)) {
+        if (x.decision !== 'Approved' || x.anniversary <= t || x.anniversary > until) continue;
+        const before = new Date(x.anniversary + 'T00:00:00'); before.setDate(before.getDate() - 1);
+        out.push({ lease, kind: 'approved', anniversary: x.anniversary, current: this.currentRent(lease, isoDate(before)),
+                   rent: Number(x.new_rent), id: x.id });
+      }
+    }
+    return out.sort((a, b) => String(a.anniversary).localeCompare(String(b.anniversary)));
   },
 
   /** Month keys (yyyy-MM) from the server, with the short month name a chart shows. */

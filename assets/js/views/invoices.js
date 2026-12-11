@@ -302,21 +302,60 @@ function whatsappButton(tenant, text) {
     : null;
 }
 
-/** The message sent with an invoice: what is owed, by when, and how to pay. */
-export function invoiceMessage(invoice) {
+/**
+ * One charge as the tenant reads it in a message: dates written out, and
+ * "Rent" alone when the line covers exactly the invoice's period.
+ */
+function chargeText(item, invoice) {
+  const desc = String(item.description || item.category || 'Charge');
+  const whole = invoice.period_start && desc === `Rent · ${invoice.period_start} to ${invoice.period_end}`;
+  let text = whole ? 'Rent' : desc.replace(/\d{4}-\d{2}-\d{2}/g, (d) => date(d));
+  const qty = Number(item.quantity);
+  // a metered charge typed as quantity × rate says so, unless its wording already does
+  if (qty && qty !== 1 && !/[@×]/.test(text)) text += ` (${qty} × ${money(item.unit_amount)})`;
+  return `${text}: ${money(item.amount)}`;
+}
+
+/**
+ * The message sent with an invoice: what it charges, what is owed, by when,
+ * and how to pay. `items` are its lines, when the caller has them.
+ */
+export function invoiceMessage(invoice, items = []) {
   const s = store.settings;
   const tenant = tenantOf(invoice);
+  const charges = (items || []).map(it => chargeText(it, invoice));
   const lines = [
     `Hello ${tenant?.full_name || ''},`.trim(),
     '',
     `${s.org_name || 'Property Management'} · invoice ${invoice.id}`,
     invoice.period_start ? `Period: ${date(invoice.period_start)} – ${date(invoice.period_end)}` : null,
+    ...(charges.length ? ['', ...charges] : []),
+    charges.length && Number(invoice.tax) > 0 ? `Tax: ${money(invoice.tax)}` : null,
     `Total: ${money(invoice.total || invoice.amount)}`,
     Number(invoice.amount_paid) > 0 ? `Paid: ${money(invoice.amount_paid)}` : null,
     `Balance due: ${money(invoice.balance)} by ${date(invoice.due_date)}`,
     s.upi_id && Number(invoice.balance) > 0 ? `Pay by UPI to ${s.upi_id} (note: ${invoice.id})` : null
   ];
   return lines.filter(l => l !== null).join('\n');
+}
+
+/**
+ * A tenant's balance as a message, for the tenant page and the dashboard's
+ * arrears. `oldestDue`, when given, says since when something is unpaid.
+ */
+export function balanceMessage(tenant, outstanding, oldestDue = '') {
+  const s = store.settings;
+  const org = s.org_name || 'us';
+  return [
+    `Hello ${tenant.full_name},`, '',
+    outstanding > 0
+      ? `Your balance with ${org} is ${money(outstanding)}.`
+      : `You have nothing outstanding with ${org}. Thank you.`,
+    outstanding > 0 && oldestDue
+      ? (oldestDue < today() ? `The oldest unpaid invoice was due on ${date(oldestDue)}.` : `It is due by ${date(oldestDue)}.`)
+      : null,
+    outstanding > 0 && s.upi_id ? `Pay by UPI to ${s.upi_id}.` : null
+  ].filter(l => l !== null).join('\n');
 }
 
 /**
@@ -435,7 +474,7 @@ export async function showInvoice(invoice, related = null) {
   ]);
 
   const shareBar = el('div', { class: 'btn-row doc-actions' }, [
-    whatsappButton(tenant, invoiceMessage(invoice)),
+    whatsappButton(tenant, invoiceMessage(invoice, lines)),
     pay ? el('a', { class: 'btn btn-ghost', href: pay, title: 'Opens a UPI app on a phone' },
              [icon('card', 16), ' Pay via UPI']) : null
   ].filter(Boolean));
