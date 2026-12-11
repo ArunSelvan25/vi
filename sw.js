@@ -45,6 +45,8 @@ const SHELL = [
   './assets/js/schema.js',
   './assets/js/store.js',
   './assets/js/ui.js',
+  './assets/js/components/cards.js',
+  './assets/js/components/quickview.js',
   './assets/js/components/charts.js',
   './assets/js/components/detail.js',
   './assets/js/components/form.js',

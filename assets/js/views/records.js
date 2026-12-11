@@ -5,6 +5,8 @@ import { entities, tableFields, fieldByKey, rentDayLabel } from '../schema.js';
 import { navigate, refreshView } from '../router.js';
 import { dataTable } from '../components/table.js';
 import { openEntityForm } from '../components/form.js';
+import { termMilestones } from '../components/detail.js';
+import { progressRing } from '../components/cards.js';
 import { detailPage, stat, statRow, panel, props, schemaProps, facts, notice, tabs, recordList, invoiceRow,
          paymentRow, leaseRow, ticketRow, documentRow, termProgress, entityCard, timeline, eventsFor, ref,
          copyable, avatar, hrefFor, DOC_ENTITY, awaiting } from '../components/detail.js';
@@ -345,8 +347,14 @@ function leasePage(lease, s, ctx) {
     ? money(lease.late_fee) + (Number(lease.grace_days) ? ` after ${lease.grace_days} day${Number(lease.grace_days) === 1 ? '' : 's'}` : '')
     : null;
   // Each thing is said once: the term, the rent and the deposit together here,
-  // the actions in the page header.
-  const overview = () => el('div', { class: 'tab-stack' }, [
+  // the actions in the page header, what waits on you above the tabs.
+  const pendingRise = store.pendingIncrease(lease);
+  const increaseOn = pendingRise ? pendingRise.anniversary
+    : (store.increasesOf(lease).filter(x => x.decision === 'Approved' && x.anniversary > today())[0] || {}).anniversary;
+  const termPct = lease.start_date && lease.end_date
+    ? Math.min(100, Math.max(0, Math.round(daysBetween(lease.start_date, today()) / Math.max(1, daysBetween(lease.start_date, lease.end_date)) * 100)))
+    : null;
+  const pageNotices = [
     renewedTo
       ? notice(['Renewed as ', ref('leases', renewedTo.id, { text: renewedTo.id }),
                 ` from ${date(renewedTo.start_date)}.`], 'info')
@@ -354,40 +362,40 @@ function leasePage(lease, s, ctx) {
         ? notice(`This lease ends in ${left} day${left === 1 ? '' : 's'} (${date(lease.end_date)}).` +
                  (canRenew ? ' Use Renew above to carry it on.' : ''), 'warn')
         : null,
-    increaseNotice(lease, again),
-    panel('Term', el('div', { class: 'stack' }, [
-      termProgress(lease),
-      facts([
-        ['Rent now', money(rentNow) + ' / mo'],
-        rentNow !== Number(lease.rent_amount) ? ['Starting rent', money(lease.rent_amount) + ' / mo'] : null,
-        lease.frequency && lease.frequency !== 'Monthly' ? ['Billing', lease.frequency] : null,
-        ['Rent day', rentDayLabel(lease.rent_day) || null],
-        Number(lease.escalation_pct) ? ['Escalation', lease.escalation_pct + '% yearly, when approved'] : null,
-        nextIncrease ? ['Next increase', nextIncrease] : null,
-        ['Late fee', lateFee],
-        ['GST on rent', Number(lease.gst_rate) ? lease.gst_rate + '%' : null],
-        ['Security deposit', money(lease.deposit_amount)],
-        ['Deposit received', money(ledger.received)],
-        ledger.applied ? ['Applied to arrears', money(ledger.applied)] : null,
-        ledger.refunded ? ['Deposit refunded', money(ledger.refunded)] : null,
-        ['Deposit held now', money(ledger.held), ledger.held > 0 ? 'ok' : null],
-        lease.notes ? ['Notes', el('span', { class: 'prewrap', text: lease.notes }), null, true] : null
-      ]),
-      increaseHistory(lease, again)
-    ])),
-    rentPanel(lease, again),
-    panel('Occupants', householdList(lease, { onChanged: again }), {
-      count: 1 + others.length,
-      action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: manageOccupants },
-                                        [icon('users', 14), ' Manage']) : null
-    }),
-    lease.split_bills === true
-      ? panel('Rent split', splitPanelBody(lease, { onChanged: again }), {
-          action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
-                    onClick: () => openUpdateShares(lease, { onDone: again }) }, [icon('users', 14), ' Update shares']) : null
-        })
-      : null,
-    el('div', { class: 'grid-2' }, [
+    increaseNotice(lease, again)
+  ];
+  const overview = () => el('div', { class: 'overview-grid' }, [
+    el('div', { class: 'tab-stack' }, [
+      panel('Term', el('div', { class: 'stack' }, [
+        termMilestones(lease, increaseOn),
+        facts([
+          ['Rent now', money(rentNow) + ' / month'],
+          rentNow !== Number(lease.rent_amount) ? ['Starting rent', money(lease.rent_amount) + ' / month'] : null,
+          lease.frequency && lease.frequency !== 'Monthly' ? ['Billing', lease.frequency] : null,
+          ['Rent day', rentDayLabel(lease.rent_day) || null],
+          Number(lease.escalation_pct) ? ['Escalation', lease.escalation_pct + '% yearly, when approved'] : null,
+          nextIncrease ? ['Next increase', nextIncrease] : null,
+          ['Late fee', lateFee],
+          ['GST on rent', Number(lease.gst_rate) ? lease.gst_rate + '%' : null],
+          ['Security deposit', money(lease.deposit_amount)],
+          ['Deposit received', money(ledger.received)],
+          ledger.applied ? ['Applied to arrears', money(ledger.applied)] : null,
+          ledger.refunded ? ['Deposit refunded', money(ledger.refunded)] : null,
+          ['Deposit held now', money(ledger.held), ledger.held > 0 ? 'ok' : null],
+          lease.notes ? ['Notes', el('span', { class: 'prewrap', text: lease.notes }), null, true] : null
+        ]),
+        increaseHistory(lease, again)
+      ]), {
+        className: 'term-panel',
+        action: termPct !== null && lease.status === 'Active' ? badge(`${termPct}% served`, 'muted') : null
+      }),
+      rentPanel(lease, again),
+      lease.split_bills === true
+        ? panel('Rent split', splitPanelBody(lease, { onChanged: again }), {
+            action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button',
+                      onClick: () => openUpdateShares(lease, { onDone: again }) }, [icon('users', 14), ' Update shares']) : null
+          })
+        : null,
       panel('Recent invoices', recordList(s.recentInvoices, invoiceRow,
         { limit: 5, empty: 'No invoices on this lease yet.' }),
         { flush: true, count: s.counts.invoices, action: panelActions(
@@ -395,6 +403,19 @@ function leasePage(lease, s, ctx) {
       panel('Recent payments', recordList(s.recentPayments, paymentRow, { limit: 5, empty: 'No payments yet.' }),
         { flush: true, count: s.counts.payments, action: panelActions(
             addButton('Record payment', newPayment, 'card'), s.counts.payments > 5 ? viewAll(() => t.select('payments')) : null) })
+    ]),
+    el('div', { class: 'tab-stack overview-aside' }, [
+      panel('Occupants', householdList(lease, { onChanged: again }), {
+        count: 1 + others.length,
+        action: store.can('manager') ? el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: manageOccupants },
+                                          [icon('users', 14), ' Manage']) : null
+      }),
+      awaiting(() => store.history('leases', id), (h) =>
+        panel('Activity', timeline(eventsFor({ leases: [lease], invoices: h.invoices, payments: h.payments }), { limit: 6 }), {
+          className: 'activity-panel',
+          action: el('button', { class: 'go', type: 'button', title: 'All activity', 'aria-label': 'All activity',
+                                 onClick: () => t.select('activity') }, [icon('arrow', 15)])
+        }), { inline: true })
     ])
   ]);
 
@@ -416,8 +437,10 @@ function leasePage(lease, s, ctx) {
   return detailPage({
     crumbs: [{ label: 'Leases', href: '#/leases' }, { label: id }],
     lead: avatar({ iconName: 'file' }),
-    kind: 'Lease',
+    kind: 'Lease · ' + store.label('properties', lease.property_id),
     title: id,
+    ring: termPct !== null && lease.status === 'Active' ? progressRing(termPct, 66, `${termPct}% of the term served`) : null,
+    notices: pageNotices,
     badges: [badge(lease.status), lease.deposit_status ? badge('Deposit ' + lease.deposit_status.toLowerCase(),
              { Held: 'info', Refunded: 'ok', Pending: 'warn' }[lease.deposit_status] || 'muted') : null],
     subtitle: [ref('tenants', lease.tenant_id),
@@ -426,7 +449,8 @@ function leasePage(lease, s, ctx) {
                ' · ', ref('units', lease.unit_id)],
     meta: [
       copyable(id, { label: 'Lease ID', mono: true }),
-      [icon('clock', 14), `${date(lease.start_date)} – ${lease.end_date ? date(lease.end_date) : 'open-ended'}`],
+      [icon('calendar', 14), `${date(lease.start_date)} – ${lease.end_date ? date(lease.end_date) : 'open-ended'}`],
+      rentDayLabel(lease.rent_day) ? [icon('clock', 14), 'Rent due ' + (Number(lease.rent_day) === 31 ? 'last day of month' : 'on the ' + rentDayLabel(lease.rent_day))] : null,
       lease.renewed_from ? ['Renewal of ', ref('leases', lease.renewed_from, { text: lease.renewed_from })] : null
     ],
     actions: [
@@ -436,9 +460,10 @@ function leasePage(lease, s, ctx) {
       deleteBtn('leases', lease)
     ],
     stats: statRow([
-      stat('Current rent', money(rentNow), null, 'per month'),
+      stat('Current rent', money(rentNow), null, 'per month' + (Number(lease.escalation_pct) ? ` · +${Number(lease.escalation_pct)}% yearly` : '')),
       stat('Outstanding', money(outstanding), outstanding > 0 ? 'danger' : 'ok', `${money(collected)} collected`),
-      stat('Deposit held', money(ledger.held)),
+      stat('Deposit held', money(ledger.held), null, ledger.held > 0 && ledger.held >= Number(lease.deposit_amount || 0) ? 'received in full'
+           : ledger.held > 0 ? `of ${money(lease.deposit_amount)}` : 'none held'),
       lease.status === 'Active' && left !== null
         ? stat('Ends in', `${left} day${left === 1 ? '' : 's'}`, left <= alertDays ? 'warn' : null, date(lease.end_date))
         : stat(lease.status === 'Upcoming' ? 'Starts' : 'Ended', date(lease.status === 'Upcoming' ? lease.start_date : lease.end_date))

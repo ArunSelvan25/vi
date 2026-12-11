@@ -4,11 +4,13 @@ import { crudView } from './crud.js';
 import { refreshView, navigate } from '../router.js';
 import { RENT_DAY_OPTIONS } from '../schema.js';
 import { feature } from '../features.js';
+import { leaseCard, leaseQuick, leasesSubtitle, leaseDecisions, leaseTimeline } from '../components/cards.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 const field = (label, control, help) => el('div', { class: 'field' }, [
-  el('label', {}, [label]), control, help ? el('small', { class: 'help', text: help }) : null
+  el('label', {}, [label]), control,
+  help instanceof Node ? help : help ? el('small', { class: 'help', text: help }) : null
 ]);
 
 /**
@@ -337,6 +339,10 @@ export function leasesView(ctx = {}) {
     searchText: ctx.query?.q,
     filterKeys: feature('frequency') ? ['status', 'frequency'] : ['status'],
     onRowClick: (row) => navigate('leases/' + encodeURIComponent(row.id)),
+    card: leaseCard,
+    quick: leaseQuick,
+    subtitle: leasesSubtitle,
+    headExtra: () => [leaseDecisions({ openRenewLease, openRentIncrease }), leaseTimeline()],
     extraActions: [
       {
         label: 'Renew', icon: 'renew',

@@ -1269,6 +1269,8 @@ export async function openGenerateRent({ leaseId } = {}) {
       const res = await store.act('generateRent', { mode, invoices: works.map(x => payloadOf(x)) });
       run.result = res;
       run.busy = false;
+      // a save still waiting on its timer would write the billed work back
+      clearTimeout(saveTimer);
       saved.clear();
       draw();
     } catch (err) {
@@ -1304,9 +1306,11 @@ export async function openGenerateRent({ leaseId } = {}) {
       ]));
     }
 
+    // GST only when it is switched on or some invoice carries it, as in the summary above
+    const showTax = feature('gst') || rows.some(x => x.t.tax);
     const table = el('div', { class: 'table-scroll rr-review-table' }, [el('table', { class: 'data-table' }, [
       el('thead', {}, [el('tr', {}, ['Tenant', 'Period', 'Due', 'Rent', 'Other', 'GST', 'Total', ''].map((h, i) =>
-        el('th', { class: i >= 3 && i <= 6 ? 'num' : '', text: h })))]),
+        h === 'GST' && !showTax ? null : el('th', { class: i >= 3 && i <= 6 ? 'num' : '', text: h })))]),
       el('tbody', {}, rows.map(x => el('tr', {}, [
         el('td', { class: 'rr-r-who' }, [el('strong', { text: store.label('tenants', x.who) }), el('br'),
           el('small', { class: 'muted', text: unitName(x.c) + (x.share !== null ? ` · ${x.share}% share` : '') })]),
@@ -1314,7 +1318,7 @@ export async function openGenerateRent({ leaseId } = {}) {
         el('td', { dataset: { label: 'Due' }, text: date(x.o.due) }),
         el('td', { class: 'num', dataset: { label: 'Rent' }, text: money(x.t.rent) }),
         el('td', { class: 'num', dataset: { label: 'Other' }, text: x.t.other ? money(x.t.other) : '—' }),
-        el('td', { class: 'num', dataset: { label: 'GST' }, text: x.t.tax ? money(x.t.tax) : '—' }),
+        showTax ? el('td', { class: 'num', dataset: { label: 'GST' }, text: x.t.tax ? money(x.t.tax) : '—' }) : null,
         el('td', { class: 'num', dataset: { label: 'Total' } }, [el('strong', { text: money(x.t.total) })]),
         el('td', { class: 'rr-r-act' }, [footBtn('Preview', () => preview(x), 'btn-ghost btn-sm')])
       ])))

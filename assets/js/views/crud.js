@@ -38,7 +38,7 @@ function pluralise(word) {
  */
 export function crudView(entity, {
   extraActions = [], onRowClick, columns, filterKeys = ['status'], headerActions = [],
-  openForm, canDelete, searchText
+  openForm, canDelete, searchText, card, quick, headExtra, subtitle, cardTail
 } = {}) {
   // entities with a richer editor (invoices and their line items) supply their own
   const open = openForm || ((row, opts) => openEntityForm(entity, row, opts));
@@ -84,10 +84,10 @@ export function crudView(entity, {
   function rerender() {
     wrap.textContent = '';
     const recordCount = remote ? null : store[entity].length;
-    const sub = el('p', { class: 'muted', text: countText(recordCount) });
+    const sub = el('p', { class: 'muted', text: subtitle ? subtitle() : countText(recordCount) });
     // shown once the first page (unfiltered) says how many there are
     const onTotal = (total, narrowed) => {
-      if (narrowed) return;
+      if (narrowed || subtitle) return;
       sub.textContent = countText(total);
     };
 
@@ -110,6 +110,7 @@ export function crudView(entity, {
             : null
         ])
       ]),
+      ...[].concat(headExtra ? headExtra() : []).filter(Boolean),
       dataTable({
         entity,
         ...(remote ? { source: {}, onTotal } : { rows: store[entity] }),
@@ -118,6 +119,9 @@ export function crudView(entity, {
         actions,
         onRowClick,
         searchText,
+        card,
+        cardTail: cardTail ? () => cardTail(() => open(null, { onSaved: () => rerender() })) : null,
+        quick: typeof quick === 'function' ? quick() : quick,
         emptyMessage: `No ${def.title.toLowerCase()} yet. Create the first one to get started.`
       })
     );

@@ -157,6 +157,7 @@ export function billingView(ctx = {}) {
   const collected = figures.month || none;
   const drafts = figures.drafts || none;
 
+  const FIGURE_ICONS = { outstanding: 'wallet', overdue: 'alert', week: 'calendar', month: 'card', drafts: 'file' };
   // a figure that is already the filter clears it; any other sets it
   const figure = (key, label, value, sub, tone) => {
     const on = show === key;
@@ -165,6 +166,7 @@ export function billingView(ctx = {}) {
       'aria-pressed': String(on), title: on ? 'Show everything' : 'Show only these',
       onClick: () => navigate(on ? address(tab, '') : address(FILTERS[key].tab, key))
     }, [
+      el('span', { class: 'stat-icon', 'aria-hidden': 'true' }, [icon(FIGURE_ICONS[key] || 'receipt', 18)]),
       el('span', { class: 'stat-label', text: label }),
       el('strong', { class: 'stat-value', text: value }),
       el('span', { class: 'stat-sub', text: sub })

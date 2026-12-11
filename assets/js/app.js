@@ -15,6 +15,8 @@ import { reportsView } from './views/reports.js';
 import { settingsView } from './views/settings.js';
 import { setupView, loginView } from './views/onboarding.js';
 import { registerServiceWorker } from './pwa.js';
+import { propertyCard, propertiesBand, propertyQuick, propertiesSubtitle, propertyAddTile, tenantCard, tenantsSummary,
+         tenantQuick, tenantsSubtitle, unitCard, unitQuick, unitsSubtitle } from './components/cards.js';
 
 /**
  * Eight destinations, one flat list. Lists that belong together share an
@@ -64,6 +66,67 @@ async function signOut() {
   location.reload();
 }
 
+/**
+ * The phone's bottom bar: the four places used most, and More for the rest
+ * (it opens the same menu as the button in the top bar).
+ */
+const TABBAR = [
+  { path: 'dashboard', label: 'Home', icon: 'dashboard' },
+  { path: 'properties', label: 'Properties', icon: 'building', also: ['units', 'documents'] },
+  { path: 'leases', label: 'Leases', icon: 'file' },
+  { path: 'billing', label: 'Billing', icon: 'receipt', also: ['invoices', 'payments'] }
+];
+
+/** Slide the pill behind the chosen menu entry; on a phone the menu is a list and the pill hides. */
+function placeNavInk() {
+  const nav = layout?.querySelector('.nav');
+  const ink = nav?.querySelector('.nav-ink');
+  const on = nav?.querySelector('.nav-item.active');
+  if (!ink) return;
+  if (!on || !on.offsetWidth) { ink.style.opacity = '0'; return; }
+  ink.style.opacity = '';
+  ink.style.width = on.offsetWidth + 'px';
+  ink.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+window.addEventListener('resize', () => placeNavInk());
+
+let closeUserMenu = null;
+
+/** The signed-in person at the right of the top bar, with Sign out behind it. */
+function userMenu(user) {
+  const name = user.name || user.phone || '';
+  const btn = el('button', { class: 'user-btn', type: 'button', title: 'Account', 'aria-haspopup': 'true', 'aria-expanded': 'false' }, [
+    el('span', { class: 'avatar', text: (name || '?').slice(0, 1).toUpperCase() }),
+    el('span', { class: 'user-btn-text' }, [el('strong', { text: name }), el('small', { text: user.role || '' })])
+  ]);
+  const close = () => {
+    document.querySelector('.user-pop')?.remove();
+    btn.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    closeUserMenu = null;
+  };
+  const outside = (e) => { if (!e.target.closest('.user-pop, .user-btn')) close(); };
+  btn.addEventListener('click', () => {
+    if (closeUserMenu) return close();
+    const r = btn.getBoundingClientRect();
+    const pop = el('div', { class: 'user-pop', role: 'menu', style: `top:${Math.round(r.bottom + 10)}px;right:${Math.round(innerWidth - r.right)}px` }, [
+      el('div', { class: 'user-pop-head' }, [
+        el('span', { class: 'avatar', text: (name || '?').slice(0, 1).toUpperCase() }),
+        el('div', {}, [el('strong', { text: name }), el('small', { text: [user.role, user.phone].filter(Boolean).join(' · ') })])
+      ]),
+      el('a', { class: 'user-pop-item', role: 'menuitem', href: '#/settings', onClick: close }, [icon('settings', 16), el('span', { text: 'Settings' })]),
+      el('button', { class: 'user-pop-item danger', role: 'menuitem', type: 'button', onClick: signOut }, [icon('logout', 16), el('span', { text: 'Sign out' })])
+    ]);
+    document.body.append(pop);
+    btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true);
+    closeUserMenu = close;
+  });
+  return btn;
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && closeUserMenu) closeUserMenu(); });
+window.addEventListener('hashchange', () => closeUserMenu?.());
+
 function shell() {
   const user = config.user || {};
   const sidebar = el('aside', { class: 'sidebar', id: 'sidebar' }, [
@@ -71,7 +134,7 @@ function shell() {
       icon('building', 22),
       el('span', { text: store.settings.org_name || 'Property Manager' })
     ]),
-    el('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(group =>
+    el('nav', { class: 'nav', 'aria-label': 'Main' }, [el('span', { class: 'nav-ink', 'aria-hidden': 'true' }), ...NAV.map(group =>
       el('div', { class: 'nav-group' }, [
         group.group ? el('div', { class: 'nav-group-label', text: group.group }) : null,
         ...group.items.map(item =>
@@ -82,7 +145,7 @@ function shell() {
           }, [icon(item.icon, 17), el('span', { text: item.label })])
         )
       ])
-    )),
+    )]),
     el('div', { class: 'sidebar-foot' }, [
       el('div', { class: 'user-chip' }, [
         el('div', { class: 'avatar', text: (user.name || user.phone || '?').slice(0, 1).toUpperCase() }),
@@ -98,11 +161,18 @@ function shell() {
     ])
   ]);
 
-  const topbar = el('header', { class: 'topbar' }, [
+  // On a wide screen the menu sits in this bar as a row of pills; on a phone the
+  // same menu becomes the drawer the first button opens.
+  const topbar = el('header', {
+    class: 'topbar',
+    // with the drawer open, the dimmed strip of the bar closes it like the rest of the dimming
+    onClick: (e) => { if (e.target === e.currentTarget && document.body.classList.contains('nav-open')) document.body.classList.remove('nav-open'); }
+  }, [
     el('button', {
       class: 'icon-btn only-mobile', title: 'Menu',
       onClick: () => document.body.classList.toggle('nav-open')
     }, [icon('menu', 20)]),
+    sidebar,
     el('span', { class: 'topbar-title', id: 'page-title', 'aria-hidden': 'true' }),
     el('div', { class: 'topbar-spacer' }),
     searchLauncher(),
@@ -123,13 +193,23 @@ function shell() {
         applyTheme();
         render();
       }
-    }, [icon(config.theme === 'dark' ? 'sun' : 'moon', 18)])
+    }, [icon(config.theme === 'dark' ? 'sun' : 'moon', 18)]),
+    userMenu(user)
+  ]);
+
+  const tabbar = el('nav', { class: 'tabbar', 'aria-label': 'Quick menu' }, [
+    ...TABBAR.map(item => el('a', {
+      class: 'tabbar-item', href: '#/' + item.path,
+      dataset: { path: item.path, also: (item.also || []).join(' ') }
+    }, [icon(item.icon, 20), el('span', { text: item.label })])),
+    el('button', { class: 'tabbar-item', type: 'button', onClick: () => document.body.classList.toggle('nav-open') },
+       [icon('grid', 20), el('span', { text: 'More' })])
   ]);
 
   const main = el('main', { class: 'main', id: 'main' });
   return el('div', { class: 'layout' }, [
-    sidebar,
     el('div', { class: 'content' }, [topbar, main]),
+    tabbar,
     el('div', { class: 'nav-scrim', onClick: () => document.body.classList.remove('nav-open') })
   ]);
 }
@@ -143,11 +223,12 @@ function render() {
     layout = shell();
     root.append(layout);
   }
-  for (const a of layout.querySelectorAll('.nav-item')) {
+  for (const a of layout.querySelectorAll('.nav-item, .tabbar-item[href]')) {
     const active = a.dataset.path === ctx.path || (a.dataset.also || '').split(' ').includes(ctx.path);
     a.classList.toggle('active', active);
     if (active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
+  requestAnimationFrame(placeNavInk);
   const main = layout.querySelector('#main');
   clear(main);
   const handler = routeHandler(ctx.path);
@@ -225,11 +306,13 @@ function routeHandler(path) {
   const open = (entity) => (row) => navigate(entity + '/' + encodeURIComponent(row.id));
   const handlers = {
     dashboard: dashboardView,
-    properties: listOrDetail((ctx) => crudView('properties', { searchText: ctx.query.q, onRowClick: open('properties') }), propertyDetail),
+    properties: listOrDetail((ctx) => crudView('properties', { searchText: ctx.query.q, onRowClick: open('properties'), card: propertyCard,
+      subtitle: propertiesSubtitle, headExtra: propertiesBand, quick: propertyQuick, cardTail: propertyAddTile }), propertyDetail),
     units: listOrDetail((ctx) => crudView('units', { searchText: ctx.query.q, filterKeys: ['status', 'furnishing'],
-                                                  onRowClick: open('units') }),
+                                                  onRowClick: open('units'), card: unitCard, quick: unitQuick, subtitle: unitsSubtitle }),
                         unitDetail),
-    tenants: listOrDetail((ctx) => crudView('tenants', { searchText: ctx.query.q, onRowClick: open('tenants') }), tenantDetail),
+    tenants: listOrDetail((ctx) => crudView('tenants', { searchText: ctx.query.q, onRowClick: open('tenants'), card: tenantCard,
+      subtitle: tenantsSubtitle, headExtra: tenantsSummary, quick: tenantQuick }), tenantDetail),
     leases: listOrDetail(leasesView, leaseDetail),
     billing: billingView,
     // the old list addresses still work: they open the matching Billing tab

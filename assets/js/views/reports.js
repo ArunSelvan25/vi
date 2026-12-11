@@ -12,6 +12,46 @@ function panel(title, body, { action, count } = {}) {
   ]);
 }
 
+const SVGNS = 'http://www.w3.org/2000/svg';
+const DONUT_TONES = ['mint', 'yellow', 'pink', 'lav', 'sky', 'peach'];
+
+/**
+ * Expense categories as a ring, largest first, with each one's amount and
+ * share beside it. The amounts add up to the operating expenses above.
+ */
+function categoryDonut(categories) {
+  const list = [...categories].sort((a, b) => b.value - a.value);
+  const total = list.reduce((t, c) => t + c.value, 0) || 1;
+  const r = 60, c = 2 * Math.PI * r, gap = list.length > 1 ? 4 : 0;
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 168 168');
+  svg.setAttribute('class', 'donut cat-donut');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Expenses by category');
+  let offset = 0;
+  list.forEach((x, i) => {
+    const len = Math.max(0, (x.value / total) * c - gap);
+    const circle = document.createElementNS(SVGNS, 'circle');
+    for (const [k, v] of Object.entries({ cx: 84, cy: 84, r, fill: 'none', 'stroke-width': 22, 'stroke-linecap': 'butt',
+      'stroke-dasharray': `${len} ${c - len}`, 'stroke-dashoffset': String(-offset), transform: 'rotate(-90 84 84)',
+      class: 'seg-' + DONUT_TONES[i % DONUT_TONES.length] })) circle.setAttribute(k, String(v));
+    const title = document.createElementNS(SVGNS, 'title');
+    title.textContent = `${x.label}: ${money(x.value)}`;
+    circle.append(title);
+    svg.append(circle);
+    offset += (x.value / total) * c;
+  });
+  return el('div', { class: 'donut-box cat-donut-box' }, [
+    svg,
+    el('ul', { class: 'donut-legend' }, list.map((x, i) => el('li', {}, [
+      el('i', { class: 'swatch seg-bg-' + DONUT_TONES[i % DONUT_TONES.length] }),
+      el('span', { class: 'legend-label', text: x.label }),
+      el('span', { class: 'legend-value num', text: money(x.value) }),
+      el('b', { text: Math.round(x.value / total * 100) + '%' })
+    ])))
+  ]);
+}
+
 export function reportsView() {
   const wrap = el('div', { class: 'view' });
   const state = { from: firstOfYear(), to: isoDate(), propertyId: '' };
@@ -20,7 +60,7 @@ export function reportsView() {
     return isoDate(new Date(new Date().getFullYear(), 0, 1));
   }
 
-  const controls = el('div', { class: 'filter-bar' }, [
+  const controls = el('div', { class: 'head-actions report-filters' }, [
     el('label', {}, ['From ', el('input', { type: 'date', class: 'input', value: state.from,
       onChange: e => { state.from = e.target.value; draw(); } })]),
     el('label', {}, ['To ', el('input', { type: 'date', class: 'input', value: state.to,
@@ -37,9 +77,9 @@ export function reportsView() {
   wrap.append(
     el('div', { class: 'view-head' }, [
       el('div', {}, [el('h1', { text: 'Reports' }),
-        el('p', { class: 'muted', text: 'Income, expenses and portfolio performance' })])
+        el('p', { class: 'muted', text: 'Income, expenses and portfolio performance' })]),
+      controls
     ]),
-    controls,
     body
   );
 
@@ -95,7 +135,7 @@ export function reportsView() {
         el('strong', { class: 'stat-value', text: `${money(rep.deposits_in, { compact: true })} / ${money(rep.deposits_out, { compact: true })}` })])
     ]));
 
-    body.append(el('div', { class: 'grid-2' }, [
+    body.append(el('div', { class: 'grid-2 report-charts' }, [
       // the twelve months up to the end of the range, for the chosen property
       panel('Cash flow by month', barChart(store.labelSeries(rep.series), { height: 240 })),
       // Maintenance costs are expenses too — the headline figure and the P&L
@@ -103,7 +143,7 @@ export function reportsView() {
       // same screen report two different totals for the same word.
       panel('Expenses by category',
         rep.categories.length
-          ? rankedBars(rep.categories.map(x => ({ ...x, tone: 'warn' })))
+          ? categoryDonut(rep.categories)
           : el('p', { class: 'muted', text: 'No expenses in this period.' }))
     ]));
 

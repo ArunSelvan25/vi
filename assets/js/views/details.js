@@ -280,7 +280,7 @@ function unitPage(unit, s, ctx) {
       render: () => documentTable({ scope }, { add: tableAdd('Add document', () => addDocument('Unit', id)) }) },
     { key: 'activity', label: 'Activity',
       render: () => awaiting(() => store.history('units', id), (h) =>
-        panel('Activity', timeline(eventsFor({ leases: allLeases, invoices: h.invoices, payments: h.payments, tickets: h.maintenance }))),
+        panel('Activity', timeline(eventsFor({ leases, invoices: h.invoices, payments: h.payments, tickets: h.maintenance }))),
         { inline: true }) }
   ], { active: ctx.query?.tab, base: hrefFor('units', id) });
 

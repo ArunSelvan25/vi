@@ -1,4 +1,4 @@
-import { el, icon, badge, toast, copyText, initials, money, date, today, daysBetween, safeUrl, emptyState } from '../ui.js';
+import { el, icon, badge, toast, copyText, initials, money, date, today, daysBetween, safeUrl, emptyState, personAvatar } from '../ui.js';
 import { store, REMOTE } from '../store.js';
 import { entities } from '../schema.js';
 
@@ -113,7 +113,9 @@ export function awaiting(load, render, { inline = false, label = 'Loading…' } 
 
 /** Initials in a circle for people, an icon tile for things. */
 export function avatar({ name, iconName, size = 'lg', tone } = {}) {
-  const cls = 'avatar-tile avatar-' + size + (tone ? ' tone-' + tone : '') + (name ? ' avatar-person' : '');
+  // a person gets the same soft colour as everywhere else they appear
+  const hue = name ? (personAvatar(name).className.match(/av-\d/) || [''])[0] : '';
+  const cls = 'avatar-tile avatar-' + size + (tone ? ' tone-' + tone : '') + (name ? ' avatar-person ' + hue : '');
   return el('div', { class: cls, 'aria-hidden': 'true' },
     name ? [initials(name)] : [icon(iconName || 'file', size === 'lg' ? 24 : 18)]);
 }
@@ -158,7 +160,7 @@ export function fieldValue(entity, field, row) {
  * the page's own heading has scrolled out of view.
  */
 export function detailPage({ crumbs = [], kind, title, badges = [], subtitle, meta = [], lead,
-                             actions = [], stats, main, aside }) {
+                             actions = [], stats, main, aside, ring, notices = [] }) {
   return el('div', { class: 'view detail' }, [
     el('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, crumbs.flatMap((c, i) => [
       i ? el('span', { class: 'crumb-sep', 'aria-hidden': 'true', text: '/' }) : null,
@@ -178,9 +180,11 @@ export function detailPage({ crumbs = [], kind, title, badges = [], subtitle, me
             : null
         ])
       ]),
-      actions.filter(Boolean).length ? el('div', { class: 'head-actions' }, actions.filter(Boolean)) : null
+      ring || actions.filter(Boolean).length ? el('div', { class: 'head-actions' }, [
+        ring ? el('span', { class: 'head-ring' }, [ring]) : null, ...actions.filter(Boolean)]) : null
     ]),
     stats || null,
+    ...[].concat(notices).filter(Boolean),
     el('div', { class: 'detail-layout' + (aside ? '' : ' no-aside') }, [
       el('div', { class: 'detail-main' }, [].concat(main).filter(Boolean)),
       aside ? el('aside', { class: 'detail-aside' }, [].concat(aside).filter(Boolean)) : null
@@ -188,8 +192,24 @@ export function detailPage({ crumbs = [], kind, title, badges = [], subtitle, me
   ]);
 }
 
+/** A small picture for a figure, read from its label (display only). */
+const STAT_ICONS = [
+  [/overdue|arrears|late/i, 'alert'], [/outstanding|owed|owing|balance|unpaid/i, 'wallet'],
+  [/deposit/i, 'shield'], [/collected|paid|income|received|payments?/i, 'card'],
+  [/expense|spent|cost/i, 'receipt'], [/net|yield|profit/i, 'trend'],
+  [/ends|expir|days|due|term|started|since/i, 'calendar'], [/rent|roll/i, 'receipt'],
+  [/occupan|units?|vacant|propert/i, 'building'], [/tenant|people|occupant/i, 'users'],
+  [/invoice|bill/i, 'file'], [/lease/i, 'file'], [/value|price/i, 'trend'], [/ticket|maint|open/i, 'wrench']
+];
+function statIcon(label) {
+  const hit = STAT_ICONS.find(([re]) => re.test(label || ''));
+  return hit ? hit[1] : null;
+}
+
 export function stat(label, value, tone, sub) {
+  const glyph = statIcon(label);
   return el('div', { class: 'stat' + (tone ? ' stat-' + tone : '') }, [
+    glyph ? el('span', { class: 'stat-icon', 'aria-hidden': 'true' }, [icon(glyph, 18)]) : null,
     el('span', { class: 'stat-label', text: label }),
     el('strong', { class: 'stat-value', text: value }),
     sub ? el('span', { class: 'stat-sub', text: sub }) : null
@@ -432,6 +452,32 @@ export function termProgress(lease) {
                 'aria-valuenow': String(pct), 'aria-label': 'Lease term elapsed' },
        [el('div', { class: 'term-fill' + (tone ? ' tone-' + tone : ''), style: `width:${pct}%` })]),
     el('p', { class: 'term-note', text: note })
+  ]);
+}
+
+/**
+ * The term as a line with its milestones: started, today, the next yearly
+ * increase (when one waits), and the end. Display only.
+ */
+export function termMilestones(lease, increaseOn) {
+  const start = lease.start_date, end = lease.end_date;
+  if (!start || !end) return termProgress(lease);
+  const total = Math.max(1, daysBetween(start, end));
+  const at = (d) => Math.min(100, Math.max(0, daysBetween(start, d) / total * 100));
+  const t = today();
+  const pct = Math.round(at(t));
+  const ended = lease.status === 'Terminated' || lease.status === 'Expired' || t > end;
+  const left = daysBetween(t, end);
+  const ms = (cls, pos, label, sub) => el('div', { class: 'ms ' + cls, style: `left:${pos}%` }, [
+    el('b', { text: label }), el('i'), sub ? el('small', { text: sub }) : null]);
+  const marks = [ms('ms-ok ms-first', 0, 'Started', date(start))];
+  if (!ended && t >= start) marks.push(ms('ms-today', pct, 'Today', ''));
+  if (increaseOn && increaseOn > start && increaseOn < end) marks.push(ms('ms-info', at(increaseOn), 'Increase · ' + date(increaseOn), ''));
+  marks.push(ms((left <= 60 && !ended ? 'ms-warn' : 'ms-end') + ' ms-last', 100, ended ? 'Ended' : 'Ends', date(end)));
+  return el('div', { class: 'milestones', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
+                     'aria-valuenow': String(pct), 'aria-label': 'Lease term elapsed' }, [
+    el('div', { class: 'ms-track' }, [el('span', { class: left <= 30 && !ended ? 'is-warn' : '', style: `width:${ended ? 100 : pct}%` })]),
+    ...marks
   ]);
 }
 

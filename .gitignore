@@ -5,3 +5,6 @@ node_modules/
 # Supabase CLI local state
 supabase/.temp/
 supabase/.branches/
+
+# Local UI design samples (never commit or publish)
+design-samples/

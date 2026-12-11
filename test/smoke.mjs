@@ -149,7 +149,7 @@ await step('KPIs show real numbers', async () => {
   const text = await page.$eval('#main .view', e => e.textContent);
   if (/Priority actions|Quick actions|at a glance/.test(text)) throw new Error('the dashboard still repeats itself');
   const rentRoll = kpis.find(k => /rent roll/i.test(k.label));
-  if (!/103|1\.0L/.test(rentRoll.value)) throw new Error('rent roll looked wrong: ' + rentRoll.value);
+  if (!/1,03,000|103|1\.0L/.test(rentRoll.value)) throw new Error('rent roll looked wrong: ' + rentRoll.value);
   console.log('    ' + kpis.map(k => k.label + '=' + k.value).join(' | '));
 });
 await step('charts render as SVG — on Reports, not the dashboard', async () => {
@@ -217,7 +217,7 @@ await step('arrears + expiring lists populate', async () => {
 const waText = (href) => decodeURIComponent(String(href).split('?text=')[1] || '');
 
 await step('each tenant in arrears links to their page and has a WhatsApp reminder of the balance', async () => {
-  await go('dashboard', 'Dashboard');
+  await go('dashboard', 'Good (morning|afternoon|evening)');
   const row = await page.evaluate(() => {
     const panel = [...document.querySelectorAll('.panel')].find(p => /Rent arrears/.test(p.querySelector('h3')?.textContent));
     const link = panel?.querySelector('.ranked-link');
@@ -721,6 +721,9 @@ await step('tabs switch in place and are remembered in the address', async () =>
   await openRecord('tenants/TNT-00001');
   await page.evaluate(() => [...document.querySelectorAll('.tab')].find(t => /Payments/.test(t.textContent)).click());
   await page.waitForFunction(() => location.hash === '#/tenants/TNT-00001?tab=payments', { timeout: 3000 });
+  // the payments are paged by the server: wait for the page to arrive before counting
+  await page.waitForFunction(() => document.querySelector('.tab-panel:not([hidden]) .data-table tbody tr, .tab-panel:not([hidden]) .table-empty:not([hidden]) .empty'),
+                             { timeout: 3000 }).catch(() => {});
   const rows = await page.$$eval('.tab-panel:not([hidden]) .data-table tbody tr', r => r.length);
   if (rows !== 1) throw new Error('payments tab shows ' + rows + ' rows');
   await page.reload({ waitUntil: 'networkidle0' });
@@ -1144,7 +1147,7 @@ await step('the three expense figures on the reports page agree', async () => {
     const tableTotal = [...document.querySelectorAll('.total-row td')][4]?.textContent;
     const panel = [...document.querySelectorAll('.panel')]
       .find(x => /by category/.test(x.textContent));
-    const chartSum = [...panel.querySelectorAll('.ranked-value')]
+    const chartSum = [...panel.querySelectorAll('.legend-value')]
       .reduce((s, e) => s + num(e.textContent), 0);
     return { headline: num(headline), tableTotal: num(tableTotal), chartSum };
   });
@@ -1577,7 +1580,7 @@ await step('a yearly increase waits on the dashboard until approved, and can be 
   if (!made.ok) throw new Error('lease: ' + made.error);
   const leaseId = made.data.row.id;
   await page.reload({ waitUntil: 'networkidle0' });
-  await go('dashboard', 'Dashboard');
+  await go('dashboard', 'Good (morning|afternoon|evening)');
 
   const rowText = () => page.evaluate(() => {
     const panel = [...document.querySelectorAll('.panel')].find(p => /^Rent increases/.test(p.querySelector('h3')?.textContent));
@@ -1782,7 +1785,7 @@ await step('the export is in the audit log, and a manager is not offered it', as
     window.__user = config.user; config.user = { ...config.user, role: 'manager' };
   });
   try {
-    await go('dashboard', 'Dashboard');
+    await go('dashboard', 'Good (morning|afternoon|evening)');
     await go('settings', 'Settings');
     if (await page.$('button[data-export]')) throw new Error('a manager sees Export data');
   } finally {
