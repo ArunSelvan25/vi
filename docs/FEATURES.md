@@ -292,6 +292,21 @@
 - Keyboard-friendly: `Esc` closes any dialog.
 - **Your data stays yours** — it is a standard Postgres database you can query,
   export (`supabase db dump`) or move at any time, and every list exports to CSV.
+- **Export data to Excel** (Settings › Your data, administrators only): one
+  `.xlsx` file of everything, or only what you tick — properties, units,
+  tenants, leases (with occupants, rent shares, rent increases and rent billed
+  outside the app), transactions, invoices (with their lines), payments,
+  expenses, repairs, documents, settings, team members and the audit log. Each
+  choice is a tab, with a *Read me* tab first saying what is in the file.
+  - *Transactions* is every invoice raised, payment received and expense on
+    one sheet, oldest first, with totals. Drafts are left out; a void invoice
+    is listed with no amount.
+  - Every column is included, with the tenant, unit, property or lease named
+    beside each ID. Amounts stay numbers; text never becomes a formula.
+  - Passwords are never exported. Each export is written to the audit log.
+  - The tables are read at one moment, so invoices and payments always agree.
+    The last choice is remembered on that device. The file opens in Excel,
+    LibreOffice, and Google Sheets once uploaded to Drive.
 
 ## Known gaps
 
@@ -318,4 +333,5 @@ Being straight about the boundaries of this stack:
   refresh.
 - **Not built for thousands of units.** The whole portfolio loads into the
   browser. It's comfortable into the low thousands of records and slows after that.
-- **Not a substitute for accounting software** at tax time — export the CSVs.
+- **Not a substitute for accounting software** at tax time — export the data
+  (Settings › Your data) or the CSVs.

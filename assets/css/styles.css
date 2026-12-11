@@ -1774,3 +1774,14 @@ a.rec-row:hover { background: var(--surface-2); text-decoration: none; }
 .rr-pick input { width: 18px; height: 18px; flex: none; accent-color: var(--brand); }
 .rr-grid-item.is-off .rr-grid-row > :not(.rr-cell-who), .rr-grid-item.is-off .rr-cell-who small { opacity: .45; }
 .rr-grid-item.is-off .rr-pick strong { text-decoration: line-through; color: var(--text-2); }
+
+/* Settings → Export data: choices in groups, two columns where there is room */
+.export-dialog { display: flex; flex-direction: column; gap: var(--s3); }
+.export-dialog > p { margin: 0; }
+.export-dialog .form-error { margin: 0; }
+.export-all { padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.export-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3) var(--s5); }
+.export-group { display: flex; flex-direction: column; gap: var(--s2); }
+.export-group h4 { margin: 0; font-size: var(--t-sm); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.export-group small { font-size: var(--t-sm); line-height: 1.35; }
+@media (max-width: 560px) { .export-groups { grid-template-columns: minmax(0, 1fr); } }

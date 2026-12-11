@@ -286,7 +286,11 @@ export function downloadCsv(filename, rows, columns) {
   };
   const head = columns.map(c => esc(c.label)).join(',');
   const body = rows.map(r => columns.map(c => esc(c.value(r))).join(',')).join('\n');
-  const blob = new Blob(['﻿' + head + '\n' + body], { type: 'text/csv;charset=utf-8' });
+  downloadBlob(filename, new Blob(['﻿' + head + '\n' + body], { type: 'text/csv;charset=utf-8' }));
+}
+
+/** Save a file the app made, as the browser's download. */
+export function downloadBlob(filename, blob) {
   const a = el('a', { href: URL.createObjectURL(blob), download: filename });
   document.body.append(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);

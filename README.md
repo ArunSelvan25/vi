@@ -57,6 +57,8 @@ is ever left half-saved and two people can never overwrite each other's work.
   message lists each charge) and UPI payment links.
 - **Reports** — per-property P&L with gross yield, arrears ageing, collection
   rate, CSV export.
+- **Export your data** — one Excel file of everything, or only the tenants,
+  transactions, invoices or whatever you tick, a tab each (administrators).
 - **Roles enforced on the server** — viewer / manager / admin, with sign-in
   throttling, no account enumeration, and a setup path that cannot be hijacked.
 
@@ -87,7 +89,8 @@ assets/
     store.js             the small tables (properties, units, tenants, leases) kept in
                          the browser; pages and summaries of the rest from the API
     api.js               the API transport (text/plain POST, no CORS preflight)
-    components/          form builder · data table · charts · record pages · hover cards · search
+    components/          form builder · data table · charts · record pages · hover cards · search ·
+                         Excel (.xlsx) writer
     views/               one module per screen
 supabase/
   migrations/            the database, one migration at a time

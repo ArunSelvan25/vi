@@ -289,8 +289,53 @@ async function route(r, action, payload, token) {
     case 'endSessions':      return ok(await endSessions(r, payload, user));
     case 'sendReminders':    return ok(await withSnapshot(r, payload, user, await sendReminders(r, user, { scheduled: false })));
     case 'stats':            return ok(await computeStats(r));
+    case 'exportData':       return ok(await exportData(r, payload, user));
     default: return fail('Unknown action: ' + action);
   }
+}
+
+// ──────────────────────────────────────────────────────────────── export ──
+
+/** The tables an administrator can export, in the order a file lists them. */
+export const EXPORT_TABLES = [
+  'Properties', 'Units', 'Tenants', 'Leases', 'LeaseTenants', 'LeaseSplits', 'RentIncreases', 'RentOffline',
+  'Invoices', 'InvoiceItems', 'Payments', 'Expenses', 'Maintenance', 'Documents', 'Settings', 'Users', 'ActivityLog'
+];
+
+/**
+ * Whole tables for Settings → Export data. Administrators only. Every table
+ * is read in this request's one transaction, so the copy is of one moment —
+ * a payment saved meanwhile is either in it with its invoice, or not at all.
+ * Rows go through forClient like every other read, so no password hash or
+ * salt ever leaves. `names` lets a tab show who and where beside an id, even
+ * when the table that names them is not exported.
+ *
+ * @param payload.tables names from EXPORT_TABLES
+ */
+async function exportData(r, payload, user) {
+  requireRole(user, 'admin');
+  const asked = [].concat(payload.tables || []).map(String);
+  if (!asked.length) throw new Error('Choose what to export.');
+  const unknown = asked.filter(t => EXPORT_TABLES.indexOf(t) < 0);
+  if (unknown.length) throw new Error('These cannot be exported: ' + unknown.join(', ') + '.');
+
+  const tables = {}, columns = {};
+  for (const t of EXPORT_TABLES) {
+    if (asked.indexOf(t) < 0) continue;
+    tables[t] = await readTableForClient(r, t, user);
+    const hidden = NEVER_RETURN[t] || [];
+    columns[t] = Object.keys(TABLES[t].cols).filter(c => hidden.indexOf(c) < 0);
+  }
+
+  const properties = {}, units = {}, tenants = {}, leases = {};
+  (await readTable(r, 'Properties')).forEach(p => { properties[p.id] = String(p.name || p.id); });
+  // every table with a unit names its property too, so a unit is just its number
+  (await readTable(r, 'Units')).forEach(u => { units[u.id] = String(u.unit_number || u.id); });
+  (await readTable(r, 'Tenants')).forEach(t => { tenants[t.id] = String(t.full_name || t.id); });
+  (await readTable(r, 'Leases')).forEach(l => { leases[l.id] = l.id + (tenants[l.tenant_id] ? ' · ' + tenants[l.tenant_id] : ''); });
+
+  await log(r, user, 'export', '', '', Object.keys(tables).map(t => t + ' ' + tables[t].length).join(', ').slice(0, 500));
+  return { exported_at: now(r), timezone: r.tz, tables, columns, names: { properties, units, tenants, leases } };
 }
 
 // ─────────────────────────────────────────────────────── paged reads ──

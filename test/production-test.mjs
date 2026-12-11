@@ -1814,6 +1814,151 @@ await probe('dates never drift, whatever zone the app runs in', async () => {
   return stamp.slice(0, 13) === la.slice(0, 13) ? null : 'created_at ' + stamp + ' is not Los Angeles time (' + la + ')';
 });
 
+console.log('\n— export —');
+const { EXPORT_TABLES } = await import('../supabase/functions/api/backend.js');
+const exportView = await import('../assets/js/views/exportdata.js');
+
+/** A small portfolio with money in every direction: three rents, a draft, a void, payments and expenses. */
+async function exportWorld() {
+  const w = await portfolio();
+  const { box, c, lease } = w;
+  const raised = await raiseRent(box, c, '2026-03-31');
+  const leaseId = lease.data.row.id;
+  const pay = async (inv, amount, method = 'UPI') => {
+    const r = await c('recordPayment', { invoice_id: inv.id, amount, method, reference: 'UTR1', payment_date: inv.issue_date });
+    if (!r.ok) throw new Error('payment failed: ' + r.error);
+  };
+  await pay(raised[0], 28000);
+  await pay(raised[1], 10000, 'Cash');
+  const voided = await c('voidInvoice', { id: raised[2].id, reason: 'raised twice' });
+  if (!voided.ok) throw new Error('void failed: ' + voided.error);
+  const draft = await c('saveInvoice', { data: { tenant_id: w.tenant.id, lease_id: leaseId, unit_id: w.unit.id, status: 'Draft',
+    period_start: '2026-04-01', period_end: '2026-04-30', due_date: '2026-04-05' },
+    items: [{ description: 'Rent', category: 'Rent', quantity: 1, unit_amount: 28000 }] });
+  if (!draft.ok) throw new Error('draft failed: ' + draft.error);
+  await c('create', { table: 'Expenses', data: { property_id: w.prop.id, date: '2026-02-10', amount: 1500,
+                                                 category: 'Repairs', description: 'Tap' } });
+  await c('create', { table: 'Expenses', data: { property_id: w.prop.id, date: '2026-03-15', amount: 5000,
+                                                 category: 'Deposit Refund', description: 'Part refund' } });
+  await c('createUser', { name: 'M', phone: '9000000088', role: 'manager', password: 'manager-pass-1234' });
+  return { ...w, raised, draft: draft.data.invoice };
+}
+
+await probe('an admin exports exactly the tables asked for, every row, never a password', async () => {
+  const { box, c } = await exportWorld();
+  const r = await c('exportData', { tables: ['Tenants', 'Users', 'Invoices'] });
+  if (!r.ok) return 'export failed: ' + r.error;
+  const got = Object.keys(r.data.tables).sort().join(',');
+  if (got !== 'Invoices,Tenants,Users') return 'exported ' + got;
+  for (const t of ['Tenants', 'Users', 'Invoices']) {
+    const all = (await box.readTable(t)).length;
+    if (r.data.tables[t].length !== all) return `${t}: ${r.data.tables[t].length} of ${all} rows`;
+  }
+  const raw = await box.readTable('Users');
+  const body = JSON.stringify(r.data);
+  if (/salt|password_hash/.test(body)) return 'a password field is in the export';
+  if (raw.some(u => u.password_hash && body.includes(u.password_hash))) return 'a password hash is in the export';
+  if (r.data.columns.Users.some(k => k === 'salt' || k === 'password_hash')) return 'a password column is listed';
+  return r.data.timezone ? null : 'no time zone sent';
+});
+
+await probe('export refuses an empty choice and a table it does not offer', async () => {
+  const { c } = await exportWorld();
+  const none = await c('exportData', { tables: [] });
+  if (none.ok) return 'an empty choice was accepted';
+  const odd = await c('exportData', { tables: ['Tenants', 'app_state'] });
+  if (odd.ok) return 'an unknown table was exported';
+  return /app_state/.test(odd.error) ? null : 'the refusal does not name the table: ' + odd.error;
+});
+
+await probe('only an administrator can export', async () => {
+  const { box, admin } = await exportWorld();
+  await box.handle('createUser', { name: 'V', phone: '9000000089', role: 'viewer', password: 'viewer-pass-1234' }, admin);
+  for (const [phone, pw] of [['9000000088', 'manager-pass-1234'], ['9000000089', 'viewer-pass-1234']]) {
+    const token = (await box.handle('login', { phone, password: pw }, '')).data.token;
+    const r = await box.handle('exportData', { tables: ['Tenants'] }, token);
+    if (r.ok) return phone + ' (not an admin) exported data';
+  }
+  return null;
+});
+
+await probe('every linked id in an export has a name beside it', async () => {
+  const { c } = await exportWorld();
+  const r = await c('exportData', { tables: EXPORT_TABLES });
+  if (!r.ok) return 'export failed: ' + r.error;
+  const kinds = { property_id: 'properties', unit_id: 'units', tenant_id: 'tenants', lease_id: 'leases' };
+  for (const [t, rows] of Object.entries(r.data.tables)) {
+    for (const row of rows) {
+      for (const [k, kind] of Object.entries(kinds)) {
+        if (row[k] && !r.data.names[kind][row[k]]) return `${t} ${row.id}: no name for ${k} ${row[k]}`;
+      }
+    }
+  }
+  return r.data.names.tenants[Object.keys(r.data.names.tenants)[0]] === 'Anita Rao' ? null : 'tenant name wrong';
+});
+
+await probe('an export is written to the activity log', async () => {
+  const { box, c } = await exportWorld();
+  await c('exportData', { tables: ['Tenants', 'Payments'] });
+  const entry = (await box.readTable('ActivityLog')).find(a => a.action === 'export');
+  if (!entry) return 'no export entry';
+  return /Tenants 1/.test(entry.details) && /Payments 2/.test(entry.details) ? null : 'details: ' + entry.details;
+});
+
+await probe('the Transactions tab lists real money only, and its totals add up', async () => {
+  const { box, c, raised, draft } = await exportWorld();
+  const keys = ['transactions'];
+  const r = await c('exportData', { tables: exportView.tablesFor(keys) });
+  if (!r.ok) return 'export failed: ' + r.error;
+  const sheets = exportView.buildSheets(keys, r.data);
+  if (sheets.map(s => s.name).join(',') !== 'Read me,Transactions') return 'tabs: ' + sheets.map(s => s.name);
+  const tx = sheets[1], col = (h) => tx.columns.indexOf(h);
+  const body = tx.rows.slice(0, -1), total = tx.rows[tx.rows.length - 1];
+  if (body.some(row => row[col('Reference')] === draft.id)) return 'the draft is listed';
+  const voidRow = body.find(row => row[col('Reference')] === raised[2].id);
+  if (!voidRow || voidRow[col('Charged')] !== '' || !/Void/.test(voidRow[col('Description')])) return 'the void invoice is not shown as void';
+  const sum = (h) => body.reduce((s, row) => s + (Number(row[col(h)]) || 0), 0);
+  const add = (rows, k) => rows.reduce((s, x) => s + Number(x[k]), 0);
+  // the lease's deposit invoice, then two rents: the third is void and the fourth a draft
+  const charged = add((await box.readTable('Invoices')).filter(i => !['Draft', 'Void'].includes(i.status)), 'total');
+  if (charged !== 150000 + 2 * 28000) return 'the invoices themselves are not as expected: ' + charged;
+  const want = { Charged: charged, Received: 38000, Spent: 6500 };
+  for (const [h, v] of Object.entries(want)) {
+    if (sum(h) !== v || total[col(h)] !== v) return `${h}: rows ${sum(h)}, total ${total[col(h)]}, want ${v}`;
+  }
+  if (!body.some(row => row[col('Kind')] === 'Deposit refund')) return 'the deposit refund is not named';
+  const dates = body.map(row => row[col('Date')]);
+  if (dates.join() !== [...dates].sort().join()) return 'not oldest first';
+  const pay = body.find(row => row[col('Kind')] === 'Payment received');
+  return pay[col('Tenant')] === 'Anita Rao' && pay[col('Unit')] === 'A-101' && pay[col('Property')] === 'Sunrise' ? null : 'a payment has no tenant or unit: ' + pay;
+});
+
+await probe('Export all makes a tab for every table, with names beside the links', async () => {
+  const { c } = await exportWorld();
+  const keys = exportView.CHOICES.map(x => x.key);
+  const r = await c('exportData', { tables: exportView.tablesFor(keys) });
+  if (!r.ok) return 'export failed: ' + r.error;
+  const asked = exportView.tablesFor(keys).sort().join();
+  if (asked !== [...EXPORT_TABLES].sort().join()) return 'Export all does not ask for every table: ' + asked;
+  const sheets = exportView.buildSheets(keys, r.data);
+  const want = ['Read me', 'Properties', 'Units', 'Tenants', 'Leases', 'Occupants', 'Rent shares', 'Rent increases',
+    'Rent billed outside', 'Transactions', 'Invoices', 'Invoice lines', 'Payments', 'Expenses', 'Repairs', 'Documents',
+    'Settings', 'Team members', 'Audit log'];
+  if (sheets.map(s => s.name).join() !== want.join()) return 'tabs: ' + sheets.map(s => s.name).join(', ');
+  const leases = sheets.find(s => s.name === 'Leases');
+  const ti = leases.columns.indexOf('Tenant');
+  if (ti < 0 || leases.rows[0][ti] !== 'Anita Rao') return 'Leases has no tenant name column';
+  if (leases.columns.includes('_v')) return 'the internal version column is exported';
+  const team = sheets.find(s => s.name === 'Team members');
+  if (team.columns.some(h => /salt|hash/i.test(h))) return 'Team members has a password column';
+  const changed = team.columns.indexOf('Password changed at');
+  if (changed < 0 || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(team.rows[0][changed])) {
+    return 'password change time not readable: ' + (team.rows[0] || [])[changed];
+  }
+  const readMe = sheets[0].rows.map(row => row.join(' | ')).join('\n');
+  return /Includes \| Everything/.test(readMe) && /Tenants \| 1 \|/.test(readMe) ? null : 'Read me:\n' + readMe;
+});
+
 await closeAll();
 console.log('\n' + '─'.repeat(60));
 if (issues.length) {

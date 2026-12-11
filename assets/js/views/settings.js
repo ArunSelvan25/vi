@@ -336,6 +336,26 @@ export function settingsView() {
       }, [icon('plus', 15), ' Add user']) }));
   }
 
+  // ── your data: an Excel copy of all or part of it ───────────────────────
+  if (store.can('admin')) {
+    wrap.append(panel('Your data', el('div', {}, [
+      el('p', { class: 'muted', text: 'Download an Excel copy of all or part of your data: tenants, leases, invoices, ' +
+                                      'payments and the rest. It opens in Excel or Google Sheets. Passwords are never included.' }),
+      el('div', { class: 'btn-row' }, [
+        el('button', {
+          class: 'btn btn-ghost', type: 'button', 'data-export': '',
+          onClick: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            try { (await import('./exportdata.js')).openExportDialog(); }
+            catch (err) { toast(err.message, 'danger'); }
+            finally { btn.disabled = false; }
+          }
+        }, [icon('download', 15), ' Export data…'])
+      ])
+    ])));
+  }
+
   // ── connection + maintenance ────────────────────────────────────────────
   wrap.append(panel('Connection', el('div', {}, [
     el('div', { class: 'kv-list' }, [

@@ -1618,6 +1618,178 @@ await step('a yearly increase waits on the dashboard until approved, and can be 
   if (/Yearly increases/.test(await page.$eval('#main .view', v => v.textContent))) throw new Error('the undone decision is still listed');
 });
 
+console.log('\n— export —');
+
+/** Read a stored (uncompressed) ZIP, checking every entry's CRC with a table of our own. */
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crcOf = (buf) => { let c = 0xFFFFFFFF; for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function unzip(buf) {
+  const files = {};
+  let at = 0;
+  while (buf.readUInt32LE(at) === 0x04034b50) {
+    const method = buf.readUInt16LE(at + 8), crc = buf.readUInt32LE(at + 14), size = buf.readUInt32LE(at + 18);
+    const nameLen = buf.readUInt16LE(at + 26), extraLen = buf.readUInt16LE(at + 28);
+    const name = buf.subarray(at + 30, at + 30 + nameLen).toString('utf8');
+    const data = buf.subarray(at + 30 + nameLen + extraLen, at + 30 + nameLen + extraLen + size);
+    if (method !== 0) throw new Error(name + ' is compressed');
+    if (crcOf(data) !== crc) throw new Error(name + ': CRC does not match');
+    files[name] = data.toString('utf8');
+    at += 30 + nameLen + extraLen + size;
+  }
+  if (buf.readUInt32LE(at) !== 0x02014b50) throw new Error('no central directory after the entries');
+  if (buf.indexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])) < 0) throw new Error('no end of central directory');
+  return files;
+}
+const unxml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+/** A workbook as { tab name: rows of cells }, numbers as numbers. */
+function readWorkbook(buf) {
+  const files = unzip(buf);
+  for (const part of ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml']) {
+    if (!files[part]) throw new Error('missing ' + part);
+  }
+  const names = [...files['xl/workbook.xml'].matchAll(/<sheet name="([^"]*)"/g)].map(m => unxml(m[1]));
+  const book = {};
+  names.forEach((n, i) => {
+    const xml = files[`xl/worksheets/sheet${i + 1}.xml`];
+    if (!xml) throw new Error('no sheet for ' + n);
+    book[n] = [...xml.matchAll(/<row r="(\d+)">(.*?)<\/row>/g)].map(([, , cells]) => {
+      const row = [];
+      for (const [, col, , body] of cells.matchAll(/<c r="([A-Z]+)(\d+)"[^>]*>(.*?)<\/c>/g)) {
+        const i = [...col].reduce((s, ch) => s * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const v = body.match(/<v>(.*?)<\/v>/);
+        row[i] = v ? Number(v[1]) : unxml((body.match(/<t[^>]*>(.*?)<\/t>/s) || [, ''])[1]);
+      }
+      return Array.from(row, x => x === undefined ? '' : x);
+    });
+  });
+  return { names, book };
+}
+
+/** Catch the next file the app saves: its name and bytes, without a real download. */
+const catchDownloads = () => page.evaluate(() => {
+  window.__saved = [];
+  if (window.__catching) return;
+  window.__catching = true;
+  // the page's CSP does not let it fetch its own blob: URLs, so keep each Blob as it is made
+  const blobs = new Map(), make = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (blob) => { const url = make(blob); blobs.set(url, blob); return url; };
+  const realClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (!this.download || !blobs.has(this.href)) return realClick.call(this);
+    const name = this.download;
+    blobs.get(this.href).arrayBuffer().then(b => {
+      let s = '';
+      new Uint8Array(b).forEach(x => { s += String.fromCharCode(x); });
+      window.__saved.push({ name, b64: btoa(s) });
+    });
+  };
+});
+const nextSaved = async () => {
+  await page.waitForFunction(() => window.__saved.length > 0, { timeout: 15000 });
+  const { name, b64 } = await page.evaluate(() => window.__saved.shift());
+  return { name, ...readWorkbook(Buffer.from(b64, 'base64')) };
+};
+const exportDialog = async () => {
+  await go('settings', 'Settings');
+  await page.click('button[data-export]');
+  await page.waitForSelector('.modal .export-dialog', { timeout: 5000 });
+};
+const exportState = () => page.evaluate(() => {
+  const all = document.querySelector('.export-all input');
+  const btn = document.querySelector('.modal-foot .btn-primary');
+  return { ticked: [...document.querySelectorAll('.export-groups input:checked')].map(i => i.value),
+           boxes: document.querySelectorAll('.export-groups input').length,
+           groups: [...document.querySelectorAll('.export-group h4')].map(h => h.textContent),
+           all: all.checked, some: all.indeterminate, button: btn.textContent, disabled: btn.disabled };
+});
+const tick = (value) => page.click(`.export-groups input[value="${value}"]`);
+
+await step('Settings → Export data offers every kind of record, all ticked, with Export all', async () => {
+  await page.evaluate(() => localStorage.removeItem('vipm.export.choice'));
+  await exportDialog();
+  const s = await exportState();
+  if (s.groups.join() !== 'Portfolio,People,Money,Upkeep,Admin') throw new Error('groups: ' + s.groups);
+  if (s.boxes !== 13 || s.ticked.length !== 13 || !s.all) throw new Error(JSON.stringify(s));
+  if (s.button !== 'Export all') throw new Error('button reads ' + s.button);
+  // the choice is a row of its own: box beside its label, not above it
+  const side = await page.$eval('.export-groups .check-row', l => getComputedStyle(l).flexDirection);
+  if (side !== 'row') throw new Error('choices are laid out as ' + side);
+});
+
+await step('Everything unticks all; ticking one reads "Export (1)", and none cannot be exported', async () => {
+  await page.click('.export-all input');
+  let s = await exportState();
+  if (s.ticked.length || !s.disabled || s.button !== 'Export (0)') throw new Error(JSON.stringify(s));
+  await tick('tenants');
+  s = await exportState();
+  if (s.ticked.join() !== 'tenants' || s.disabled || s.button !== 'Export (1)' || !s.some || s.all) throw new Error(JSON.stringify(s));
+});
+
+await step('exporting Tenants only saves a real Excel file: a Read me and a Tenants tab', async () => {
+  await catchDownloads();
+  await page.click('.modal-foot .btn-primary');
+  const { name, names, book } = await nextSaved();
+  if (!/^vi-tenants-\d{4}-\d{2}-\d{2}\.xlsx$/.test(name)) throw new Error('file named ' + name);
+  if (names.join() !== 'Read me,Tenants') throw new Error('tabs: ' + names);
+  const tenants = book.Tenants;
+  if (tenants[0][0] !== 'ID' || !tenants[0].includes('Full name')) throw new Error('header: ' + tenants[0]);
+  if (!tenants.some(r => r.includes('Anita Rao'))) throw new Error('Anita Rao is not in the file');
+  await page.waitForFunction(() => !document.querySelector('.backdrop'), { timeout: 5000 });
+});
+
+await step('the dialog remembers the last choice; Export all puts every tab in, and Transactions adds up', async () => {
+  await exportDialog();
+  let s = await exportState();
+  if (s.ticked.join() !== 'tenants') throw new Error('did not remember: ' + s.ticked);
+  await page.click('.export-all input');
+  s = await exportState();
+  if (!s.all || s.button !== 'Export all') throw new Error(JSON.stringify(s));
+  await page.click('.modal-foot .btn-primary');
+  const { name, names, book } = await nextSaved();
+  if (!/^vi-all-data-\d{4}-\d{2}-\d{2}\.xlsx$/.test(name)) throw new Error('file named ' + name);
+  if (names.length !== 19 || names[0] !== 'Read me' || !names.includes('Transactions') || !names.includes('Audit log')) {
+    throw new Error('tabs: ' + names.join(', '));
+  }
+  const [head, ...rows] = book.Transactions;
+  const total = rows.pop();
+  if (total[0] !== 'Total') throw new Error('no totals row');
+  for (const h of ['Charged', 'Received', 'Spent']) {
+    const i = head.indexOf(h);
+    const sum = Math.round(rows.reduce((t, r) => t + (Number(r[i]) || 0), 0) * 100) / 100;
+    if (sum !== total[i]) throw new Error(`${h}: rows add to ${sum}, total says ${total[i]}`);
+  }
+  const team = book['Team members'];
+  if (team[0].some(h => /salt|hash/i.test(h))) throw new Error('a password column: ' + team[0]);
+  const about = Object.fromEntries(book['Read me'].map(r => [r[0], r[1]]));
+  if (about.Includes !== 'Everything' || !about.Organisation || !about['Exported by']) {
+    throw new Error('Read me: ' + JSON.stringify(about));
+  }
+});
+
+await step('the export is in the audit log, and a manager is not offered it', async () => {
+  const log = await page.evaluate(async () => {
+    const { api } = await import('/assets/js/api.js');
+    return (await api('exportData', { tables: ['ActivityLog'] })).tables.ActivityLog.filter(a => a.action === 'export').length;
+  });
+  if (log < 2) throw new Error(log + ' export(s) logged');
+  await page.evaluate(async () => {
+    const { config } = await import('/assets/js/config.js');
+    // config.user is read from storage each time: save the changed user back
+    window.__user = config.user; config.user = { ...config.user, role: 'manager' };
+  });
+  try {
+    await go('dashboard', 'Dashboard');
+    await go('settings', 'Settings');
+    if (await page.$('button[data-export]')) throw new Error('a manager sees Export data');
+  } finally {
+    await page.evaluate(async () => { const { config } = await import('/assets/js/config.js'); config.user = window.__user; });
+  }
+});
+
 await browser.close();
 server.kill();
 
